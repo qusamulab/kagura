@@ -22,7 +22,6 @@ Output: rewrites the binary in place. Pass `--out PATH` to write a copy.
 from __future__ import annotations
 
 import argparse
-import os
 import shutil
 import struct
 import subprocess

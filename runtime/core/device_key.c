@@ -94,6 +94,7 @@ int kagura_device_key(uint8_t out[16]) {
             while (fgets(line, sizeof(line), f)) {
                 if (strncmp(line, "Serial", 6) == 0) {
                     fnv1a64_bytes(&h0, (uint8_t *)line, strlen(line));
+                    fnv1a64_bytes(&h1, (uint8_t *)line, strlen(line));
                     got_id = 1;
                     break;
                 }
