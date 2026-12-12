@@ -9,6 +9,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- AntiTamper's function-entry check no longer treats a legitimate leading
+  branch (a tail-call wrapper) as an inline hook. A leading `JMP rel32` / ARM64
+  `B` is reported only when its target lies outside the function's loaded image.
+- The Android device key now mixes the device identifier into all 16 bytes
+  instead of leaving the second half constant.
 - AntiDebug and BasicBlockChecksum now resume execution when the application's
   `kagura_on_tamper_detected` override returns.
 - Correct the documented scope of AntiTamper's entry checks, vtable metadata

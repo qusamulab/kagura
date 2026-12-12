@@ -52,7 +52,6 @@ import sqlite3
 import sys
 import time
 import uuid
-from typing import Optional
 
 DEFAULT_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "license.db")

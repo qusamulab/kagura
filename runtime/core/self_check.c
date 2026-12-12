@@ -114,6 +114,25 @@ void kagura_self_check(void) {
  */
 #define KAGURA_FNV1A_OFFSET_BASIS UINT32_C(0x811c9dc5)
 
+
+/* A hook trampoline lives outside the module that defines the function; a
+ * legitimate first-instruction branch (a tail-call wrapper such as
+ * `int f(int x) { return g(x); }`) lands inside the same loaded image.  Returns
+ * 1 only when the target is known to be in the same image as `fn`, so a
+ * target we cannot resolve is still reported as tampering. */
+static int branch_target_in_same_image(const void *fn, const void *target) {
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__linux__)
+    Dl_info a, b;
+    if (dladdr(fn, &a) && dladdr(target, &b) && a.dli_fbase &&
+        a.dli_fbase == b.dli_fbase)
+        return 1;
+#else
+    (void)fn;
+    (void)target;
+#endif
+    return 0;
+}
+
 void kagura_runtime_hash_check(void *fn, uint32_t expected_hash) {
     if (!fn)
         return;
@@ -136,8 +155,12 @@ void kagura_runtime_hash_check(void *fn, uint32_t expected_hash) {
         uint32_t first_insn;
         __builtin_memcpy(&first_insn, bytes, sizeof(first_insn));
         /* B <imm26>: top 6 bits == 0b000101 (0x14 in the MSB nibble area) */
-        if ((first_insn >> 26) == 0x05u)
-            kagura_tamper_detected();
+        if ((first_insn >> 26) == 0x05u) {
+            int32_t imm = (int32_t)(first_insn << 6) >> 6; /* sign-extend 26 bits */
+            const uint8_t *target = bytes + (int64_t)imm * 4;
+            if (!branch_target_in_same_image(fn, target))
+                kagura_tamper_detected();
+        }
         /* BR Xn (0xD61F0000 | (Rn << 5)) */
         if ((first_insn & 0xFFFFFC1Fu) == 0xD61F0000u)
             kagura_tamper_detected();
@@ -151,7 +174,13 @@ void kagura_runtime_hash_check(void *fn, uint32_t expected_hash) {
      */
 #if defined(__x86_64__) || defined(_M_X64)
     {
-        if (bytes[0] == 0xE9u || bytes[0] == 0xCCu)
+        if (bytes[0] == 0xE9u) {
+            int32_t rel;
+            __builtin_memcpy(&rel, bytes + 1, sizeof(rel));
+            if (!branch_target_in_same_image(fn, bytes + 5 + (int64_t)rel))
+                kagura_tamper_detected();
+        }
+        if (bytes[0] == 0xCCu)
             kagura_tamper_detected();
         if (bytes[0] == 0xFFu && bytes[1] == 0x25u)
             kagura_tamper_detected();
