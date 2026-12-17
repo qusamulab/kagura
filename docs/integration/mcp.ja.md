@@ -33,7 +33,7 @@ uv run --project /absolute/path/to/kagura/mcp kagura-mcp \
 | `list_passes` | 定義ファイル由来のパス・調整項目・プロファイルを取得 |
 | `generate_config` | プロファイルと上書き設定から JSON の設定案を生成 |
 | `validate_config` | JSON オブジェクトまたは設定ファイルをコンパイルなしで検証 |
-| `inspect_audit` | JSONL 監査ログの集計、関数検索、ページ単位の取得 |
+| `inspect_audit` | JSONL 監査ログから関数やパスの観測結果を集計し、ページ単位で取得 |
 | `compare_binaries` | バイナリ間のサイズ・セクション・シンボル・文字列数を比較 |
 
 たとえば「課金関数だけを対象に BALANCED の設定を作る」と依頼し、設定案を
@@ -44,6 +44,19 @@ uv run --project /absolute/path/to/kagura/mcp kagura-mcp \
 `--workspace` 配下に限定し、外へ出るシンボリックリンクも拒否します。
 JSON とログは 16 MiB、バイナリは各 256 MiB までです。壊れた監査ログ行は
 エラーとして返し、部分的な結果であることを明示します。
+
+`inspect_audit` の既定表示は変更の記録がある関数です。次の引数を指定すると、
+ビルド `ci-17` で名前に `calculate` を含む関数のうち、パスが IR を変更しなかった結果を確認できます。
+
+```json
+{"path":"audit.jsonl","build_id":"ci-17","results":true,"status":"unchanged","function":"calculate","limit":20}
+```
+
+`build_id` は完全一致、`module` と `function` は部分一致です。`results=true` で
+`status` に `changed` または `unchanged` を指定できます。関数名を指定した場合は、
+モジュール単位の結果を除外します。集計は該当する全件が対象です。明細は既定 100 件、
+最大 500 件で、次のページは `next_offset` を `offset` に指定して取得します。
+CLI でも [監査ログの確認](../tuning.ja.md) にある `audit-view --json` で同じ結果を得られます。
 
 設定検証はコンパイラより厳しく、未知のルートキー、不正な型・範囲、同一キーの
 表記重複、未使用フレーバ内の不正も検出します。ターゲット対応や保護強度は

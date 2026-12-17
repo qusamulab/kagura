@@ -27,6 +27,9 @@ option(KAGURA_PCH
 
 option(KAGURA_BUILD_TESTS "Build the test suite" ON)
 
+option(KAGURA_REQUIRE_LIT
+       "Require lit and FileCheck for the loadable plugin test suite" OFF)
+
 option(KAGURA_BUILD_FUZZ
        "Build the libFuzzer targets (requires a clang with -fsanitize=fuzzer)" OFF)
 

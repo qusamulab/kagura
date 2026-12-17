@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -65,13 +65,17 @@ def create_server(workspace: Path, llvm_bin: Path | None = None,
 
     @server.tool(annotations=readonly, structured_output=True)
     def inspect_audit(path: str = "kagura_audit.json", module: str = "", function: str = "",
-                      offset: int = 0, limit: int = 100) -> dict[str, Any]:
-        """Read newline-delimited audit records, summarize pass counts and page function entries.
+                      offset: int = 0, limit: int = 100, build_id: str | None = None,
+                      results: bool = False,
+                      status: Literal["changed", "unchanged"] | None = None) -> dict[str, Any]:
+        """Page marked functions or set results=true for observed pass results, including unchanged.
 
-        module and function are case-sensitive substring filters. Malformed lines
-        are reported with line numbers and complete=false; they are never silently omitted.
+        build_id matches exactly. module and function match case-sensitive substrings.
+        A function filter excludes module-level results. status requires results=true.
+        Counts cover all matches. Malformed lines set complete=false and include line numbers.
         """
-        return scope.audit(path, module, function, offset, limit)
+        return scope.audit(path, module, function, offset, limit, build_id=build_id,
+                           results=results, status=status)
 
     @server.tool(annotations=readonly, structured_output=True)
     def compare_binaries(baseline: str, obfuscated: str, min_string_length: int = 4,

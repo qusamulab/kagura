@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from pathlib import Path
 import re
 import shutil
 import subprocess
 
+from .audit import AuditQuery
 from .binary import collect, structured_report
 from .policy import load_config, validate_config
-from .reports import audit_records
 
 
 class Workspace:
@@ -39,40 +38,11 @@ class Workspace:
                     "errors": [{"path": "$", "message": str(exc)}]}
 
     def audit(self, path: str, module: str = "", function: str = "",
-              offset: int = 0, limit: int = 100) -> dict:
-        if offset < 0 or not 1 <= limit <= 500:
-            raise ValueError("offset must be >= 0 and limit must be in [1, 500].")
-        source = self.file(path)
-        rows, errors, counts = [], [], Counter()
-        records = total_functions = total_errors = 0
-        end = offset + limit
-
-        def record_error(line, message):
-            nonlocal total_errors
-            total_errors += 1
-            if len(errors) < 50:
-                errors.append({"line": line, "message": message})
-
-        with source.open("rb") as stream:
-            for record in audit_records(stream, record_error):
-                if module not in record["module"]:
-                    continue
-                records += 1
-                for item in record["functions"]:
-                    if function not in item["name"]:
-                        continue
-                    counts.update(item["passes"])
-                    if offset <= total_functions < end:
-                        rows.append({"module": record["module"], "name": item["name"],
-                                     "passes": item["passes"], "build_id": record.get("build_id", "")})
-                    total_functions += 1
-        return {"path": str(source), "complete": not total_errors,
-                "record_count": records, "function_entries": total_functions,
-                "pass_counts": dict(counts), "functions": rows,
-                "next_offset": end if end < total_functions else None,
-                "error_count": total_errors, "errors": errors,
-                "notes": ["Only metadata-marked functions appear; absence is not proof a function is unprotected.",
-                          "Counts are log entries; appended builds can repeat a function."]}
+              offset: int = 0, limit: int = 100, *, build_id: str | None = None,
+              results: bool = False, status: str | None = None) -> dict:
+        query = AuditQuery(module=module, function=function, build_id=build_id,
+                           results=results, status=status, offset=offset, limit=limit)
+        return query.page(self.file(path))
 
     def compare(self, baseline: str, obfuscated: str, min_string_length: int = 4,
                 sample_limit: int = 50) -> dict:

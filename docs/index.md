@@ -42,7 +42,8 @@ Built on the **New Pass Manager** (LLVM 17+). Loaded as a pass plugin via `-fpas
 
 Shipping compiled native code means shipping a reverse-engineer's starting point. Static analysis tools (IDA Pro, Ghidra, Binary Ninja) and dynamic instrumentation frameworks (Frida, Substrate) can reconstruct logic, extract keys, and bypass security checks within hours on unprotected binaries.
 
-Kagura addresses this at the IR level — before the compiler turns IR into machine code — so every protection is architecture-agnostic and works across all targets from a single build step.
+Kagura transforms LLVM IR before the compiler emits machine code. Available
+passes and runtime checks depend on the target and its ABI.
 
 | Threat | Kagura countermeasure |
 |:-------|:----------------------|
@@ -50,7 +51,7 @@ Kagura addresses this at the IR level — before the compiler turns IR into mach
 | Decompiler-readable control flow | `kagura-fla` + `kagura-bcf` — CFG becomes a switch-dispatched state machine with opaque dead branches |
 | Memory editor / GameGuardian value freeze | `kagura-mvo` / `kagura-pe` / `Protected<T>` — values stored XOR-encrypted at every alloca site |
 | Frida / Substrate dynamic instrumentation | `kagura-anti-debug` + loaded-library scan — detects and responds to hooking frameworks at runtime |
-| Binary patching (NOP-ing integrity checks) | `kagura-tamper` — function checksums verified at startup, response via an overridable hook |
+| Some function-entry modifications | `kagura-tamper` checks selected entry instructions and symbol names. Whole-function checksums are unimplemented. |
 | Import table analysis (IDA external calls) | `kagura-ci` — external calls routed through runtime-resolved thunk table |
 | Jailbreak / root detection bypass | Runtime module: Mach-O integrity, ELF tampering, Magisk/Zygisk/LSPosed detection |
 

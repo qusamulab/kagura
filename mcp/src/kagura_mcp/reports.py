@@ -11,6 +11,8 @@ def _audit_record(line: bytes) -> dict:
     record = load_config(line.decode("utf-8"))
     if not isinstance(record, dict) or not isinstance(record.get("module"), str):
         raise ValueError("Expected a record with a module string.")
+    if not isinstance(record.get("build_id", ""), str):
+        raise ValueError("Expected a build_id string.")
     functions = record.get("functions")
     if not isinstance(functions, list):
         raise ValueError("Expected a functions array.")
@@ -23,12 +25,33 @@ def _audit_record(line: bytes) -> dict:
     return record
 
 
-def audit_records(stream: BinaryIO, on_error: Callable[[int, str], None]) -> Iterator[dict]:
+def _validate_results(results: object) -> None:
+    if not isinstance(results, list):
+        raise ValueError("Expected a pass_results array.")
+    for index, item in enumerate(results):
+        where = f"pass_results[{index}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"Expected an object at {where}.")
+        for key in ("pass", "name"):
+            if not isinstance(item.get(key), str):
+                raise ValueError(f"Expected a string at {where}.{key}.")
+        if item.get("scope") not in ("function", "module"):
+            raise ValueError(f"Expected function or module at {where}.scope.")
+        if item.get("status") not in ("changed", "unchanged"):
+            raise ValueError(f"Expected changed or unchanged at {where}.status.")
+
+
+def audit_records(stream: BinaryIO, on_error: Callable[[int, str], None], *,
+                  validate_results: bool = False) -> Iterator[dict]:
     for number, line in enumerate(stream, 1):
         if not line.strip():
             continue
         try:
             record = _audit_record(line)
+            # Legacy records predate pass_results. Keep the function view usable
+            # independently of the optional result schema.
+            if validate_results and "pass_results" in record:
+                _validate_results(record["pass_results"])
         except (ValueError, RecursionError) as exc:
             on_error(number, str(exc))
             continue

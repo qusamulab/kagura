@@ -15,8 +15,16 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-# This is the one suite that cannot run in a static-plugin build.  Every other
-# suite reaches the passes through kagura-opt there, but kagura-opt has no
+# The corpus helper can be tested without a loadable plugin.
+if(UNIX)
+  find_program(KAGURA_BASH_EXECUTABLE bash)
+  if(KAGURA_BASH_EXECUTABLE)
+    add_test(NAME corpus-add-case
+      COMMAND "${KAGURA_BASH_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_add_crash.sh")
+  endif()
+endif()
+
+# Replaying the corpus requires a loadable plugin because kagura-opt has no
 # "just my passes" mode: it always builds a default -O pipeline and injects the
 # kagura passes at OptimizerLast.  The corpus is hand-written IR shaped for one
 # specific pass, and -O2 folds it away before that pass sees it — phi_heavy_fla
@@ -43,7 +51,9 @@ endif()
 set(CORPUS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/corpus)
 
 # Auto-discover all .ll files in corpus/
-file(GLOB CORPUS_FILES "${CORPUS_DIR}/*.ll")
+file(GLOB CORPUS_FILES CONFIGURE_DEPENDS "${CORPUS_DIR}/*.ll")
+file(GLOB CORPUS_METADATA CONFIGURE_DEPENDS "${CORPUS_DIR}/*.meta")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CORPUS_METADATA})
 
 foreach(LL_FILE ${CORPUS_FILES})
   get_filename_component(BASE ${LL_FILE} NAME_WE)

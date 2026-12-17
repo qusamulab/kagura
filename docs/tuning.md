@@ -116,3 +116,27 @@ maps are outside this transformation audit.
 Writers serialize each complete record across threads and processes; an
 unwritable or unlockable output fails compilation. Use a fresh output path per
 build because appending does not remove records from previous builds.
+
+### Inspecting a build
+
+The default `audit-view` lists marked functions. Use `--results` to see
+observations for functions and modules, including cases where the IR stayed
+the same. For a log containing multiple builds, select an exact build ID.
+
+```bash
+python3 scripts/cli/kagura-cli.py audit-view --log audit.jsonl --build-id ci-17
+python3 scripts/cli/kagura-cli.py audit-view --log audit.jsonl --build-id ci-17 \
+  --results --status unchanged --function calculate --json --limit 20
+```
+
+`--module` and `--function` match case-sensitive substrings. A function
+filter excludes module-level observations. `--status` accepts `changed` or
+`unchanged` in the results view. Without a function filter a module pass can
+contribute both a module result and separate function results.
+
+Text output covers every matching record and reports malformed lines on
+stderr. `--json` returns the same page as [MCP](integration/mcp.md), with
+totals for all matches. Use `next_offset` as the next `--offset` until it is
+null. The default page size is 100 and the maximum is 500. Malformed lines
+set `complete` to false and the JSON command exits with status 1. Legacy
+records without `pass_results` count toward `records_without_results`.

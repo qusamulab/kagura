@@ -25,7 +25,7 @@ bash build.sh build-debug -DCMAKE_BUILD_TYPE=Debug
 list. One row there generates the `cl::opt` enable flag and its extern
 declaration (`Options.cpp` / `Options.h`), the named-pass parsing callback, the
 `OptimizerLast` auto-pipeline entry (`Plugin.cpp`), the JSON policy key
-(`ConfigLoader.cpp`) and a link smoke test (`tests/CMakeLists.txt`). Do **not**
+(`ConfigLoader.cpp`) and a link smoke test (`tests/cmake/LinkTests.cmake`). Do **not**
 hand-register a pass in any of those — they are all X-macro expansions of the
 `.def`.
 
@@ -89,6 +89,12 @@ reorganisation silently broke the SwiftPM, Bazel, CocoaPods and Android NDK
 manifests because they enumerated individual `.c` files.
 
 ## Tests
+
+After configuring CMake, `cmake --build build --target check-kagura --parallel`
+builds the test prerequisites and runs the Kagura CTest suite. Set
+`CTEST_PARALLEL_LEVEL` to control how many tests run concurrently.
+`tests/cmake/LitTests.cmake` registers FileCheck and the check for assertions
+that already pass on the original IR.
 
 - **Pass-level IR tests** (`tests/pass-inputs/` + `tests/CMakeLists.txt`): each file is compiled to bitcode and run through `opt` to verify the pass executes without crashing
 - **FileCheck lit tests** (`tests/lit/`): verify specific IR transformations using `.ll` inputs with `; CHECK:` directives

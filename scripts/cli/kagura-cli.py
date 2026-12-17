@@ -7,7 +7,9 @@ Usage:
                             [--protect PATTERN,...] [--deny PATTERN,...] \
                             [--allow PATTERN,...] [-o OUTPUT.json]
 
-  kagura-cli.py audit-view [--log AUDIT.json] [--module FILTER] [--sort-passes]
+  kagura-cli.py audit-view [--log AUDIT.json] [--module FILTER] [--function FILTER]
+                           [--build-id ID] [--results [--status changed|unchanged]]
+                           [--sort-passes | --json [--offset N] [--limit N]]
 
   kagura-cli.py symmap-view [--map SYMBOLS.json] [--filter PATTERN]
 
@@ -29,8 +31,9 @@ from pathlib import Path
 # Use the source checkout's shared library without requiring the MCP SDK.
 # Installed users can import the same library from the kagura-mcp wheel.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcp" / "src"))
+from kagura_mcp.audit import AuditQuery
 from kagura_mcp.policy import generate_config, load_config, validate_config
-from kagura_mcp.reports import audit_records, symbol_pairs
+from kagura_mcp.reports import symbol_pairs
 
 
 def cmd_config_gen(args):
@@ -85,41 +88,62 @@ def cmd_config_check(args):
 
 # ── Sub-command: audit-view ───────────────────────────────────────────────────
 
+def print_audit_record(record, items, results, sort_passes):
+    try:
+        ts = datetime.fromtimestamp(record["timestamp"], timezone.utc)
+        time_text = ts.strftime("%Y-%m-%d %H:%M:%S UTC")
+    except (KeyError, ValueError, OSError, OverflowError, TypeError):
+        time_text = "unknown"
+    print(f"\n{'='*60}")
+    print(f"Module   : {record['module']}")
+    print(f"Time     : {time_text}")
+    if record.get("build_id"):
+        print(f"Build ID : {record['build_id']}")
+    if results and "pass_results" not in record:
+        print("Results  : unavailable (no pass_results field)")
+        return
+    label = "Results  " if results else "Functions"
+    print(f"{label}: {len(items)}")
+    if sort_passes:
+        counts = (Counter(item["pass"] for item in items) if results else
+                  Counter(p for item in items for p in item["passes"]))
+        print(f"Passes   : {dict(counts.most_common())}")
+    elif results:
+        for item in items:
+            print(f"  {item['status']:<9} {item['pass']}  {item['scope']} {item['name']}")
+    else:
+        for fn in items:
+            print(f"  {fn['name']} → [{', '.join(fn['passes'])}]")
+
+
 def cmd_audit_view(args):
     log_path = Path(args.log or "kagura_audit.json")
+    if not args.json and (args.offset is not None or args.limit is not None):
+        raise ValueError("--offset and --limit require --json")
+    if args.status and not args.results:
+        raise ValueError("--status requires --results")
+    query = AuditQuery(module=args.module, function=args.function, build_id=args.build_id,
+                       results=args.results, status=args.status, offset=args.offset or 0,
+                       limit=100 if args.limit is None else args.limit)
+    if args.json:
+        report = query.page(log_path.resolve())
+        print(json.dumps(report, indent=2))
+        return 0 if report["complete"] else 1
 
     def report_error(line, message):
         print(f"{log_path}:{line}: {message}", file=sys.stderr)
 
-    total_funcs = total_records = 0
+    total = records = 0
     with log_path.open("rb") as stream:
-        for record in audit_records(stream, report_error):
-            module = record["module"]
-            if args.module_filter and args.module_filter not in module:
-                continue
-            funcs = record["functions"]
-            total_records += 1
-            total_funcs += len(funcs)
-            try:
-                ts = datetime.fromtimestamp(record.get("timestamp", 0), timezone.utc)
-                time_text = ts.strftime("%Y-%m-%d %H:%M:%S UTC")
-            except (ValueError, OSError, OverflowError, TypeError):
-                time_text = "unknown"
-            print(f"\n{'='*60}")
-            print(f"Module   : {module}")
-            print(f"Time     : {time_text}")
-            if record.get("build_id"):
-                print(f"Build ID : {record['build_id']}")
-            print(f"Functions: {len(funcs)}")
+        for record, items in query.records(stream, report_error):
+            records += 1
+            total += len(items)
+            print_audit_record(record, items, args.results, args.sort_passes)
 
-            if args.sort_passes:
-                counts = Counter(p for fn in funcs for p in fn["passes"])
-                print(f"Passes   : {dict(counts.most_common())}")
-            else:
-                for fn in funcs:
-                    print(f"  {fn['name']} → [{', '.join(fn['passes'])}]")
-
-    print(f"\nTotal: {total_funcs} function entries across {total_records} module records")
+    if args.results:
+        print(f"\nPass results: {total}  Module records: {records}")
+    else:
+        print(f"\nTotal: {total} function entries across {records} module records")
 
 
 def cmd_symmap_view(args):
@@ -168,8 +192,16 @@ def main():
     # audit-view
     av = sub.add_parser("audit-view", help="View kagura audit log")
     av.add_argument("--log",    help="Audit log path (default: kagura_audit.json)")
-    av.add_argument("--module", dest="module_filter", help="Filter by module name")
-    av.add_argument("--sort-passes", action="store_true", help="Show pass frequency")
+    av.add_argument("--module", default="", help="Match a module name substring")
+    av.add_argument("--function", default="", help="Match a function name substring")
+    av.add_argument("--build-id", help="Match the exact build ID")
+    av.add_argument("--results", action="store_true", help="Show observed pass results, including unchanged")
+    av.add_argument("--status", choices=("changed", "unchanged"), help="Filter --results by status")
+    output = av.add_mutually_exclusive_group()
+    output.add_argument("--sort-passes", action="store_true", help="Show pass frequency by module")
+    output.add_argument("--json", action="store_true", help="Print a JSON page with totals for all matches")
+    av.add_argument("--offset", type=int, help="First entry in the JSON page (default 0)")
+    av.add_argument("--limit", type=int, help="JSON page size, 1 to 500 (default 100)")
 
     # symmap-view
     sv = sub.add_parser("symmap-view", help="View kagura symbol map")
@@ -183,7 +215,7 @@ def main():
     if args.command == "config-gen":
         cmd_config_gen(args)
     elif args.command == "audit-view":
-        cmd_audit_view(args)
+        return cmd_audit_view(args)
     elif args.command == "symmap-view":
         cmd_symmap_view(args)
     else:

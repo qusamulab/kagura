@@ -41,7 +41,7 @@ Built on the **New Pass Manager** (LLVM 17+). Loaded as a pass plugin via `-fpas
 | Decompiler-readable control flow | CFG flattening + bogus control flow (`kagura-fla`, `kagura-bcf`) |
 | Memory editor / GameGuardian value freeze | Per-store/load XOR (`kagura-mvo`, `kagura-pe`) + `Protected<T>` runtime |
 | Frida / Substrate dynamic instrumentation | Runtime hook & breakpoint detection (`kagura-anti-debug`) |
-| Binary patching (NOP-ing checks) | Startup function checksums (`kagura-tamper`) |
+| Some function-entry modifications | `kagura-tamper` checks selected entry instructions and symbol names. Whole-function checksums are unimplemented. |
 | Import table analysis | External calls via runtime-resolved thunks (`kagura-ci`) |
 | Jailbreak / root detection bypass | Mach-O / ELF integrity, Magisk / Zygisk / LSPosed detection |
 
