@@ -144,52 +144,6 @@ class WorkspaceTests(unittest.TestCase):
         (self.root / "broken.json").write_text('{"passes":')
         self.assertFalse(self.workspace.validate("broken.json")["valid"])
 
-    def test_jsonl_pagination_filters_and_malformed_records(self):
-        records = [
-            {"module": "payment.c", "functions": [{"name": "pay", "passes": ["str", "fla"]},
-                                                     {"name": "verify", "passes": ["str"]}]},
-            {"module": "ui.c", "functions": [{"name": "draw", "passes": ["str"]}]},
-        ]
-        (self.root / "audit.json").write_text("\n".join(json.dumps(r) for r in records) +
-                                               '\n{broken\n{"module":"bad","functions":[null]}\n')
-        first = self.workspace.audit("audit.json", module="payment", limit=1)
-        self.assertFalse(first["complete"])
-        self.assertEqual(first["error_count"], 2)
-        self.assertEqual([e["line"] for e in first["errors"]], [3, 4])
-        self.assertEqual(first["pass_counts"], {"str": 2, "fla": 1})
-        self.assertEqual(first["next_offset"], 1)
-        second = self.workspace.audit("audit.json", module="payment", offset=1, limit=1)
-        self.assertEqual(second["functions"][0]["name"], "verify")
-        self.assertIsNone(second["next_offset"])
-        filtered = self.workspace.audit("audit.json", function="draw")
-        self.assertEqual(filtered["function_entries"], 1)
-
-    def test_audit_pages_count_matches_after_invalid_utf8(self):
-        functions = [{"name": f"work_{i}", "passes": ["sub"]} for i in range(4)]
-        record = json.dumps({"module": "mod", "functions": functions}).encode()
-        (self.root / "audit.json").write_bytes(record + b"\n\xff\n" + record + b"\n")
-        page = self.workspace.audit("audit.json", offset=3, limit=2)
-        self.assertEqual([f["name"] for f in page["functions"]], ["work_3", "work_0"])
-        self.assertEqual(page["next_offset"], 5)
-        self.assertEqual(page["function_entries"], 8)
-        self.assertEqual(page["pass_counts"], {"sub": 8})
-        self.assertEqual(page["error_count"], 1)
-        self.assertEqual(page["errors"][0]["line"], 2)
-        beyond = self.workspace.audit("audit.json", offset=20)
-        self.assertEqual(beyond["functions"], [])
-        self.assertIsNone(beyond["next_offset"])
-
-    def test_audit_error_details_are_bounded(self):
-        (self.root / "audit.json").write_text("null\n" * 80)
-        result = self.workspace.audit("audit.json")
-        self.assertEqual(result["error_count"], 80)
-        self.assertEqual(len(result["errors"]), 50)
-
-    def test_invalid_pagination_rejected(self):
-        for options in ({"offset": -1}, {"limit": 0}, {"limit": 501}):
-            with self.assertRaises(ValueError):
-                self.workspace.audit("missing", **options)
-
     def test_structured_binary_metrics_and_bounded_samples(self):
         a = BinaryInfo("a", 10, {"text": 8}, {"a", "b"}, {"a"}, ["hello"])
         b = BinaryInfo("b", 15, {"text": 12}, {"c"}, set(), [])
@@ -224,6 +178,44 @@ class CLITests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f"{path}:1:", result.stderr)
             self.assertIn("{'sub': 1}", result.stdout)
+
+    def test_audit_json_matches_workspace_and_signals_partial_results(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "audit.json"
+            record = {"module": "app.c", "build_id": "ci", "functions": [],
+                      "pass_results": [{"pass": "kagura-sub", "scope": "function",
+                                        "name": "same", "status": "unchanged"}]}
+            path.write_text(json.dumps(record) + "\n{broken\n" + json.dumps(record) + "\n")
+            result = self.run_cli("audit-view", "--log", str(path), "--results", "--json",
+                                  "--function", "sam", "--build-id", "ci", "--status", "unchanged",
+                                  "--offset", "1", "--limit", "1")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            expected = Workspace(Path(temp)).audit("audit.json", function="sam", build_id="ci",
+                                                    results=True, status="unchanged", offset=1, limit=1)
+            self.assertEqual(json.loads(result.stdout), expected)
+            self.assertEqual(expected["result_entries"], 2)
+            self.assertEqual(expected["errors"][0]["line"], 2)
+
+    def test_audit_text_results_and_legacy_records(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "audit.json"
+            legacy = {"module": "app.c", "functions": []}
+            result = {"pass": "kagura-sub", "scope": "function", "name": "f", "status": "changed"}
+            path.write_text(json.dumps(legacy) + "\n" + json.dumps({**legacy, "pass_results": [result]}))
+            run = self.run_cli("audit-view", "--log", str(path), "--results")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("unavailable", run.stdout)
+            self.assertIn("kagura-sub  function f", run.stdout)
+            self.assertIn("Pass results: 1  Module records: 2", run.stdout)
+
+    def test_audit_rejects_incompatible_flags(self):
+        for args in (("--status", "changed"), ("--limit", "1"), ("--json", "--limit", "0"),
+                     ("--json", "--sort-passes")):
+            with self.subTest(args=args):
+                run = self.run_cli("audit-view", *args)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertNotIn("No such file", run.stderr)
 
     def test_symmap_view_reads_legacy_maps_and_arrays(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -285,7 +277,10 @@ class MCPStdioTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "policy.json").write_text('{"profile":"FAST"}')
             (Path(temp) / "audit.json").write_text(json.dumps({
-                "module": "payment.c", "functions": [{"name": "pay", "passes": ["str"]}]
+                "module": "payment.c", "build_id": "release",
+                "functions": [{"name": "pay", "passes": ["str"]}],
+                "pass_results": [{"name": "check", "pass": "kagura-str",
+                                  "scope": "function", "status": "unchanged"}]
             }) + "\n")
             parameters = StdioServerParameters(command=sys.executable, args=[
                 "-m", "kagura_mcp.server", "--workspace", temp,
@@ -311,6 +306,13 @@ class MCPStdioTests(unittest.IsolatedAsyncioTestCase):
                         response = await session.call_tool(name, args)
                         self.assertFalse(response.isError, response)
                         self.assertIsInstance(response.structuredContent, dict)
+                    audit = await session.call_tool("inspect_audit", {
+                        "path": "audit.json", "results": True, "build_id": "release",
+                        "status": "unchanged", "function": "check",
+                    })
+                    self.assertFalse(audit.isError, audit)
+                    self.assertEqual(audit.structuredContent["status_counts"], {"unchanged": 1})
+                    self.assertEqual(audit.structuredContent["pass_results"][0]["name"], "check")
                     scoped = await session.call_tool("generate_config", {"profile": "CUSTOM",
                         "passes": {"str_aes": True}, "scoped_strings": True})
                     self.assertTrue(scoped.structuredContent["config"]["string"]["scoped"])

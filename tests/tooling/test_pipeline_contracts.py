@@ -13,6 +13,7 @@ parser.add_argument("--tool", required=True)
 parser.add_argument("--opt")
 parser.add_argument("--plugin")
 options, remaining = parser.parse_known_args()
+CLI = Path(__file__).resolve().parents[2] / "scripts/cli/kagura-cli.py"
 
 
 class PipelineContracts(unittest.TestCase):
@@ -81,6 +82,22 @@ define void @consumer() noinline {
                       "-kagura-deny=excluded", f"-kagura-audit-out={audit}")
         self.check_audit(json.loads(audit.read_text()))
 
+    def test_audit_view_reads_unchanged_results_from_one_build(self):
+        audit = self.root / "audit.jsonl"
+        for build_id in ("ci-1", "ci-10"):
+            self.run_tool("-O1", "-kagura-sub", "-kagura-audit", "-kagura-deny=excluded",
+                          f"-kagura-build-id={build_id}", f"-kagura-audit-out={audit}")
+        result = subprocess.run(
+            [sys.executable, "-S", str(CLI), "audit-view", "--log", str(audit), "--json",
+             "--build-id", "ci-1", "--results", "--function", "excl", "--status", "unchanged"],
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["record_count"], 1)
+        self.assertEqual(report["pass_counts"], {"kagura-sub": 1})
+        self.assertEqual(report["pass_results"][0]["name"], "excluded")
+        self.assertEqual(report["status_counts"], {"unchanged": 1})
+
     @unittest.skipUnless(options.plugin and options.opt, "named pipelines need a loadable plugin")
     def test_named_pipeline_records_function_and_module_changes(self):
         audit = self.root / "named.jsonl"
@@ -133,8 +150,7 @@ define void @consumer() noinline {
                                   (f"input-{i}.ll" for i in range(12)))
             self.assertTrue(all(r[field] for r in records))
 
-        cli = Path(__file__).resolve().parents[2] / "scripts/cli/kagura-cli.py"
-        result = subprocess.run([sys.executable, str(cli), "symmap-view", "--map", str(symbols),
+        result = subprocess.run([sys.executable, str(CLI), "symmap-view", "--map", str(symbols),
                                  "--filter", "kagura_report_"], capture_output=True, text=True,
                                 timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
