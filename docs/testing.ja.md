@@ -2,11 +2,14 @@
 
 ## 単体 / 回帰テスト
 
+CMake の設定後に `cmake --build build --target check-kagura --parallel` を実行すると、
+テストに必要なバイナリをビルドしてから CTest が走ります。ビルド済みのテストは次のコマンドで再実行できます。
+
 ```bash
 cd build && ctest --output-on-failure
 ```
 
-Lit ベースの FileCheck テストは `tests/` 配下にあります。テストマトリクスは `tests/regression/README.md` と `tests/pass-inputs/README.md` を参照。
+lit ベースの FileCheck テストは `tests/lit/` 配下にあります。テストの概要は `tests/regression/README.md` と `tests/pass-inputs/README.md` を参照してください。
 
 ## 再現可能ビルドの検証
 

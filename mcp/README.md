@@ -55,7 +55,7 @@ argument array. The installed `.venv/bin/kagura-mcp` executable can replace uv.
 | `list_passes` | Registry-derived pass descriptions, canonical keys, CLI flags, numeric defaults and exact profiles |
 | `generate_config` | Profile, pass/tuning overrides, symbol lists and optional aggressive/scoped strings → policy proposal and notes |
 | `validate_config` | Exactly one `config` object or workspace `path` → errors with JSON paths |
-| `inspect_audit` | JSONL `path`, optional module/function substring filters and offset/limit → counts, function page and malformed-line errors |
+| `inspect_audit` | JSONL `path` → totals, paginated functions or pass results, and malformed-line errors |
 | `compare_binaries` | Baseline/obfuscated paths → size/section/symbol/string count deltas and bounded symbol samples |
 
 Example workflow: ask your client to generate a BALANCED policy restricted to
@@ -84,11 +84,32 @@ unknown root keys, wrong types, probabilities outside 0–100, duplicate alias
 spellings and invalid flavor blocks fail validation. It does not resolve
 command-line precedence, select an active flavor, or assert target support.
 
+## Inspecting audit logs
+
+`inspect_audit` lists marked functions by default. To find observed passes
+that left a particular function unchanged, supply arguments like these.
+
+```json
+{"path":"audit.jsonl","build_id":"ci-17","results":true,"status":"unchanged","function":"calculate","limit":20}
+```
+
+`build_id` matches exactly. `module` and `function` match case-sensitive
+substrings. A function filter excludes module-level results. The optional
+`status` filter accepts `changed` or `unchanged` with `results=true`.
+The `pass_results` page includes both scopes by default. `pass_counts`,
+`status_counts` and `scope_counts` count all matching observations across
+pages. A module pass can have a result for the module and for each function.
+Older records without this field are counted in `records_without_results`.
+
+Use `next_offset` as the next `offset` until it is null. The default `limit`
+is 100. Malformed records set `complete=false` and include line numbers.
+The CLI exposes the same report through `audit-view --json`.
+
 ## File access and external tools
 
 `--workspace` defaults to the current directory. Every file input must resolve
 inside it, including through symlinks. JSON/log inputs are limited to 16 MiB;
-each binary to 256 MiB. Audit pages contain at most 500 function entries,
+each binary to 256 MiB. Audit pages contain at most 500 entries,
 with at most 50 malformed-line details; symbol samples contain at most 200 names.
 Audit absence does not prove a function was unprotected, and appended logs
 can contain repeated entries from earlier builds.

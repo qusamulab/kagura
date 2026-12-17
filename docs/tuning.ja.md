@@ -16,7 +16,7 @@
 
 | オプション | JSON キー | デフォルト | 説明 |
 |:----------|:---------|:----------|:-----|
-| `-kagura-seed=<N>` | `seed` | `0` (エントロピー) | 再現可能な出力のための PRNG シード |
+| `-kagura-seed=<N>` | `seed` | `0` (固定の既定値) | 再現可能な出力のための PRNG シード |
 | `-kagura-bcf-prob=<N>` | `bcf_prob` | `30` | BB ごとの偽制御フロー確率 [0-100] |
 | `-kagura-bcf-iter=<N>` | `bcf_iter` | `1` | 偽制御フローのイテレーション数 |
 | `-kagura-sub-iter=<N>` | `sub_iter` | `1` | 置換のイテレーション数 |
@@ -45,7 +45,7 @@
 | `-kagura-metrics` | — | `false` | 難読化前後のメトリクスを出力 |
 | `-kagura-symmap` | — | `false` | 難読化後にシンボルマップを出力 |
 | `-kagura-symmap-out=<path>` | — | `kagura_symbols.json` | シンボルマップの出力ファイル |
-| `-kagura-audit` | — | `false` | 全保護シンボルの監査ログを出力 |
+| `-kagura-audit` | — | `false` | 関数とパスの観測結果を監査ログに出力 |
 | `-kagura-audit-out=<path>` | `audit_out`（ルート） | `kagura_audit.json` | 監査ログの出力ファイル |
 
 ## シンボルフィルタ
@@ -68,4 +68,29 @@
 
 ## 再現性
 
-`-kagura-seed=<N>` をゼロでない値にすると、パイプライン全体が決定論的になります。`scripts/ci/verify-reproducible.sh` と組み合わせて、2回のビルドが同じ IR を生成することを確認できます — [テスト・評価](testing.md) を参照。
+既定のシードは固定です。`-kagura-seed=<N>` で値を指定でき、`-kagura-build-id=<id>` も乱数列に影響します。`scripts/ci/verify-reproducible.sh` で、対象パスが同じ条件で同じ IR を生成するか確認できます。詳しくは [テスト・評価](testing.ja.md) を参照してください。
+
+## 監査ログの確認
+
+`-kagura-audit` はモジュールごとに JSON を 1 行ずつ追記します。
+`audit-view` の既定表示は変更の記録がある関数です。`--results` では
+関数やモジュールに対するパスの観測結果を、変更なしのものも含めて確認できます。
+
+```bash
+python3 scripts/cli/kagura-cli.py audit-view --log audit.jsonl --build-id ci-17
+python3 scripts/cli/kagura-cli.py audit-view --log audit.jsonl --build-id ci-17 \
+  --results --status unchanged --function calculate --json --limit 20
+```
+
+`--build-id` は完全一致、`--module` と `--function` は大文字小文字を区別した部分一致です。
+関数名を指定するとモジュール単位の結果は除外されます。`--results` では
+`--status changed` または `--status unchanged` で絞り込めます。
+`unchanged` には対象外、未対応、変換箇所なしの場合が含まれます。
+観測記録のないパスは表示されません。IR の変化だけでは保護の強度は判断できません。
+
+テキスト表示は該当する全件を出力し、壊れた行を標準エラーに報告します。
+`--json` は [MCP](integration/mcp.ja.md) と同じ形式で全件の集計と 1 ページ分の明細を返します。
+`--limit` は既定 100 件、最大 500 件です。`next_offset` を次の `--offset` に指定し、
+`null` で終了します。壊れた行がある場合も正常な行を集計し、JSON では `complete` が
+`false`、終了コードが 1 になります。旧形式で `pass_results` がないレコードは
+`records_without_results` に数えます。

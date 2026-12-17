@@ -2,11 +2,15 @@
 
 ## Unit / regression tests
 
+After configuring CMake, build the test prerequisites and run the suite with
+`cmake --build build --target check-kagura --parallel`. To rerun the tests
+on an existing build, use the following command.
+
 ```bash
 cd build && ctest --output-on-failure
 ```
 
-Lit-based FileCheck tests live under `tests/`. See
+Lit-based FileCheck tests live under `tests/lit/`. See
 `tests/regression/README.md` and `tests/pass-inputs/README.md` for the test
 matrix.
 

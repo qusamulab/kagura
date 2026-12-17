@@ -7,8 +7,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- View observed pass results with `audit-view --results` or MCP
+  `inspect_audit(results=true)`. Both support an exact build ID, function
+  and module substrings, and a result status filter. `audit-view --json`
+  returns the same paginated report as MCP and exits with status 1 if any
+  log lines are malformed.
+
 ### Fixed
 
+- `check-kagura` now builds its prerequisites, runs CTest and propagates
+  failures. Static builds without `kagura-opt` still run the independent
+  runtime and random tests.
+- CMake refreshes test registration when pass definitions or corpus files
+  change. Adding a numbered regression case preserves existing inputs and
+  metadata even when earlier IDs are missing.
 - AntiTamper's function-entry check no longer treats a legitimate leading
   branch (a tail-call wrapper) as an inline hook. A leading `JMP rel32` / ARM64
   `B` is reported only when its target lies outside the function's loaded image.
