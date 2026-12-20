@@ -14,6 +14,19 @@ Lit-based FileCheck tests live under `tests/lit/`. See
 `tests/regression/README.md` and `tests/pass-inputs/README.md` for the test
 matrix.
 
+### Where to add tests
+
+`tests/CMakeLists.txt` selects the pass driver and defines `check-kagura`.
+In `tests/cmake/`, the `*Tests.cmake` files register tests with CTest.
+The `run_*.cmake` scripts execute individual tests.
+
+| Test | Files |
+|:-----|:------|
+| Pass pipeline | C inputs in `tests/pass-inputs/`, registrations in `tests/cmake/PassTests.cmake` |
+| Static CLI flags | IR inputs in `tests/lit/`, registrations in `tests/cmake/StaticToolTests.cmake` |
+| Runtime and compiler helper contracts | `tests/runtime/` and `tests/support/`, respectively |
+| Integration and regression | Each suite keeps its own runner in `tests/integration/` or `tests/regression/` and uses `tests/cmake/kagura_driver.cmake` to run passes |
+
 ## Reproducible build verification
 
 Verify that a fixed seed produces byte-identical IR across two builds:

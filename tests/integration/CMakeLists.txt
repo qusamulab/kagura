@@ -14,7 +14,7 @@
 # plugin is loaded late (during pipeline construction), after LLVM option
 # parsing, so any -mllvm flags referencing kagura cl::opts arrive too early and
 # are rejected as unknown on all LLVM versions.  In a static-plugin build the
-# same step goes through kagura-opt; see tests/kagura_driver.cmake.
+# same step goes through kagura-opt; see tests/cmake/kagura_driver.cmake.
 
 cmake_minimum_required(VERSION 3.20)
 

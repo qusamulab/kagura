@@ -50,7 +50,7 @@ foreach(_row IN LISTS KAGURA_PASS_ROWS)
         -DLABEL=${_cli}
         "-DSOURCES=${KAGURA_LINK_SUBJECTS}"
         "-DSYSLIBS=${KAGURA_LINK_SYSLIBS}"
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/run_link_test.cmake
+        -P ${CMAKE_CURRENT_LIST_DIR}/run_link_test.cmake
     )
     set_tests_properties(link_${_cli} PROPERTIES LABELS link)
   else()
