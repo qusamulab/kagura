@@ -1,0 +1,3 @@
+PASS=function(kagura-cse-break)
+DESCRIPTION=Recomputed operands must dominate their uses on separate arms of a diamond.
+EXPECT=cse[.]unmask

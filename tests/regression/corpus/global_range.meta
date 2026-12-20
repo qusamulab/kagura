@@ -1,0 +1,3 @@
+PASS=kagura-genc
+DESCRIPTION=Decode a constant array accessed both at its base and through a constant GEP.
+EXPECT=a[.]dec = xor i32

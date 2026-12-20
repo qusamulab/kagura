@@ -37,6 +37,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install ./mcp
       - run: python -m unittest discover -s mcp/tests -v
+      - run: python -m unittest discover -s tests/device -v
       - run: python -m unittest discover -s tests/tooling -p 'test_paper_*.py' -v
 
   # ---- Assertions build ---------------------------------------------------
@@ -163,8 +164,12 @@ jobs:
       - name: Differential test (obfuscated output matches plain)
         run: ./scripts/ci/differential-test.sh
 
-      - name: Reproducible build (same seed, identical IR)
+      - name: Reproducible build (IR, objects and linked binaries)
         run: ./scripts/ci/verify-reproducible.sh
+
+      - name: Cross-link the iOS device test
+        if: matrix.llvm == '19'
+        run: python3 tests/device/smoke.py ios --build-only --plugin build/lib/Transforms/KaguraObfuscator.dylib
 
   # ---- A.1: Windows / MSVC build (Clang-CL) --------------------------------
   # The MSVC STL on windows-latest requires Clang 22 or newer. Use the
@@ -281,7 +286,11 @@ jobs:
             -DKAGURA_REQUIRE_LIT=ON
 
       - name: Build
-        run: cmake --build build -j$(nproc)
+        id: compile
+        run: |
+          start=$(date +%s%3N)
+          cmake --build build -j$(nproc)
+          echo "elapsed_ms=$(($(date +%s%3N) - start))" >> "$GITHUB_OUTPUT"
 
       # After the build, not before it: this asks whether the artefact exists,
       # and before `cmake --build` the answer is trivially no.
@@ -291,7 +300,34 @@ jobs:
             || { echo "::error::no loadable module — this job would duplicate static-plugin"; exit 1; }
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure -j$(nproc)
+        run: ctest --test-dir build --output-on-failure -j$(nproc) --output-junit results.xml
+
+      - name: Restore recent build history
+        if: always() && steps.compile.outcome == 'success'
+        uses: actions/cache@v4
+        with:
+          path: build/history.jsonl
+          key: linux-llvm19-history-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: linux-llvm19-history-${{ github.ref }}-
+
+      - name: Report Linux build time, plugin size and tests
+        if: always() && steps.compile.outcome == 'success'
+        run: |
+          build/bin/kagura build-report --binary build/lib/Transforms/KaguraObfuscator.so \
+            --elapsed-ms "${{ steps.compile.outputs.elapsed_ms }}" --label "$GITHUB_SHA" \
+            --junit build/results.xml --history build/history.jsonl -o build/report.html
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.compile.outcome == 'success'
+        with:
+          name: kagura-linux-llvm19-report
+          path: |
+            build/report.html
+            build/history.jsonl
+          if-no-files-found: error
+
+      - name: Reproducible Linux build
+        run: LLVM_PREFIX=/usr/lib/llvm-19 ./scripts/ci/verify-reproducible.sh
 
       # The shipped policy profiles are the files the integrations load by
       # path, and an unrecognised key in one of them is ignored: the profile
@@ -459,6 +495,11 @@ jobs:
             -c -x ir /tmp/smoke_obf.ll -o /tmp/smoke.o
 
           echo "smoke test passed"
+
+      - name: Cross-link the Android device test
+        run: |
+          python3 tests/device/smoke.py android --build-only --ndk-bin "$NDK_TOOLCHAIN/bin" \
+            --plugin build/lib/Transforms/KaguraObfuscator.so
 
   # ---- 4.7.7 Performance benchmark (binary size + compile time) ---------
   benchmark:

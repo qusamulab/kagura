@@ -1,0 +1,3 @@
+PASS=kagura-string-split
+DESCRIPTION=Initialize a string used only on the backedge without separating loop PHIs.
+EXPECT=call void @__kagura_strsplit_

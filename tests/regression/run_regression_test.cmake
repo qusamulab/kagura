@@ -40,6 +40,11 @@ if(NOT _rc EQUAL 0)
 endif()
 
 if(DEFINED EXPECT AND NOT EXPECT STREQUAL "")
+  execute_process(COMMAND "${OPT}" -passes=verify -S "${INPUT}" -o -
+    OUTPUT_VARIABLE _original COMMAND_ERROR_IS_FATAL ANY)
+  if(_original MATCHES "${EXPECT}")
+    message(FATAL_ERROR "EXPECT=${EXPECT} already matches untransformed ${INPUT}")
+  endif()
   file(READ ${OUTPUT} _IR)
   if(NOT _IR MATCHES "${EXPECT}")
     message(FATAL_ERROR
