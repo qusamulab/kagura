@@ -25,12 +25,49 @@ lit ベースの FileCheck テストは `tests/lit/` 配下にあります。テ
 
 ## 再現可能ビルドの検証
 
-固定シードでビルドした2回の出力がバイト単位で同一であることを検証:
+独立した2つのディレクトリで同じ C プログラムをビルドし、変換前後の IR、オブジェクト、
+実行ファイルの全バイトを比較します。シード・ビルド ID・ツールチェーンを固定し、
+パスを正規化します。リンカーのメタデータも比較対象です。対象は現在のホストと指定の
+パイプラインです。任意の引数は順にプラグイン、`main` のある C ファイル、シード、ビルド ID です。
 
 ```bash
 ./scripts/ci/verify-reproducible.sh
-# [kagura-repro] PASS: Both builds produced identical IR.
+# [kagura-repro] PASS: identical IR, object files and linked binaries.
 ```
+
+## ビルド履歴とテストレポート
+
+実測したビルド時間をミリ秒で `BUILD_MS` に設定します。JUnit 出力には CTest 3.21 以上を
+使います。テストに失敗した場合もレポートコマンドを実行できます。
+
+```bash
+ctest --test-dir build --output-junit results.xml
+build/bin/kagura build-report --binary build/bin/kagura-opt \
+  --elapsed-ms "$BUILD_MS" --junit build/results.xml \
+  --history build/history.jsonl --label "$(git rev-parse --short HEAD)" \
+  -o build/report.html
+```
+
+単体で開ける HTML にテスト結果と前回からのサイズ・時間の差を表示します。
+履歴は対象バイナリとビルド構成ごとに分け、同時書き込みを避けてください。
+失敗したテストがあるとレポート生成後に終了コード 1 を返します。空のテスト結果は拒否します。
+Linux LLVM 19 の CI では同じ ref のキャッシュから履歴を復元し、
+`kagura-linux-llvm19-report` として成果物を保存します。
+
+## モバイルの動作確認
+
+対応するホスト側の LLVM とプラグインを `LLVM_PREFIX` と `PLUGIN` に指定します。
+`NDK_BIN` は NDK のホスト用ツールチェーンの `bin` ディレクトリです。iOS には Xcode が必要です。
+
+```bash
+python3 tests/device/smoke.py android --plugin "$PLUGIN" --ndk-bin "$NDK_BIN" --build-only
+python3 tests/device/smoke.py ios --plugin "$PLUGIN" --build-only
+```
+
+ここまでで IR 変換を確認し、ARM64 向けにリンクします。実機で実行する場合は
+`--build-only` を Android では `--device SERIAL`、iOS では
+`--device UDID --profile PATH --identity NAME` に置き換えます。
+署名の条件と端末への変更は `tests/device/README.md` を参照してください。
 
 ## 差分テスト
 

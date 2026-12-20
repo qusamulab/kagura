@@ -9,6 +9,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The installed driver and Python CLI now share `init`, `schema`, `config-diff`,
+  `doctor` and `build-report`. Build reports combine JUnit results with elapsed
+  time and binary size, with optional JSONL history and a Linux CI artifact.
+- The reproducibility check now builds and links a standalone C program twice.
+  Custom inputs must supply `main`. Four additional regression cases check
+  block splitting, shared operands, loop PHIs and global loads.
+- Android and iOS ARM64 smoke tests support cross-linking in CI and opt-in
+  execution on a named development device.
+
 - View observed pass results with `audit-view --results` or MCP
   `inspect_audit(results=true)`. Both support an exact build ID, function
   and module substrings, and a result status filter. `audit-view --json`

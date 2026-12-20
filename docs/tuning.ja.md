@@ -68,7 +68,7 @@
 
 ## 再現性
 
-既定のシードは固定です。`-kagura-seed=<N>` で値を指定でき、`-kagura-build-id=<id>` も乱数列に影響します。`scripts/ci/verify-reproducible.sh` で、対象パスが同じ条件で同じ IR を生成するか確認できます。詳しくは [テスト・評価](testing.ja.md) を参照してください。
+既定のシードは固定です。`-kagura-seed=<N>` で値を指定でき、`-kagura-build-id=<id>` も乱数列に影響します。`scripts/ci/verify-reproducible.sh` で、対象パスが同じ条件で同じ IR・オブジェクト・実行ファイルを生成するか確認できます。詳しくは [テスト・評価](testing.ja.md) を参照してください。
 
 ## 監査ログの確認
 

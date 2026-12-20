@@ -36,7 +36,7 @@ Use one setting per line in the metadata file.
 - `PASS` selects the pipeline passed to `opt`.
 - `DESCRIPTION` explains the behavior under test.
 - `EXPECT` checks for evidence of the expected transformation. Choose a
-  pattern that does not match the original input. Omit it for cases that
+  pattern that does not match the original input. The runner rejects matches on verifier-only IR. Omit it for cases that
   only require clean handling of the input.
 
 Rebuild after adding files or editing metadata so CMake refreshes the tests.

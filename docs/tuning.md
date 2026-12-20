@@ -94,7 +94,7 @@ independence. Use stable project-relative input paths to distinguish
 same-basename sources. Stream
 partitioning changes the output of earlier Kagura versions at the same seed.
 Pair with `scripts/ci/verify-reproducible.sh` to confirm two
-builds produce byte-identical IR — see [Testing & Evaluation](testing.md).
+builds produce byte-identical IR, objects and executables — see [Testing & Evaluation](testing.md).
 
 ## Audit results
 
