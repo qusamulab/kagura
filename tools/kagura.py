@@ -2,6 +2,7 @@
 """Compile native C/C++/ObjC through Kagura on LLVM 17+.
 
 Kagura flags are passed directly: kagura -kagura-str -O2 main.c -o app
+Project commands: init, doctor, schema, config-diff, build-report (use COMMAND --help).
 Use --clang/--kagura-opt/--plugin/--runtime to select an explicit toolchain.
 The driver deliberately rejects unsupported compilation modes before writing.
 """
@@ -90,6 +91,13 @@ def main(args):
               "--verbose prints commands. Python 3.9+ and matching clang/kagura-opt are required.")
         return 0
     directory = Path(__file__).resolve().parent
+    if args[0] in {"init", "doctor", "schema", "config-diff", "build-report"}:
+        library = directory.parent / "share/kagura/python"
+        if directory.name == "tools" and not library.is_dir():
+            library = directory.parent / "mcp/src"
+        sys.path.insert(0, str(library))
+        from kagura_mcp.cli import main as project_main
+        return project_main(args, driver_dir=directory)
     selections, forwarded, protection = {}, [], []
     verbose = False
     i = 0
