@@ -43,7 +43,7 @@ hand-register a pass in any of those — they are all X-macro expansions of the
      hand-written injection point in `Plugin.cpp`.
    - `KAGURA_TUNING(...)` for a numeric parameter the pass reads.
 4. Add a C source to `tests/pass-inputs/`
-5. Add a `kagura_add_pass_test()` entry in `tests/CMakeLists.txt`
+5. Add a `kagura_add_pass_test()` entry in `tests/cmake/PassTests.cmake`
 6. Add a FileCheck test in `tests/lit/<your-pass>.ll`
 7. If the pass should be on by default for FAST / BALANCED / STRONG, add rows to
    `lib/Transforms/Profiles.def` and run `scripts/ci/gen-profiles.py`. Do not
@@ -96,7 +96,7 @@ builds the test prerequisites and runs the Kagura CTest suite. Set
 `tests/cmake/LitTests.cmake` registers FileCheck and the check for assertions
 that already pass on the original IR.
 
-- **Pass-level IR tests** (`tests/pass-inputs/` + `tests/CMakeLists.txt`): each file is compiled to bitcode and run through `opt` to verify the pass executes without crashing
+- **Pass-level IR tests** (`tests/pass-inputs/` + `tests/cmake/PassTests.cmake`): the runner compiles each input at `-O0` and `-O2` and verifies the transformed IR in both plugin modes
 - **FileCheck lit tests** (`tests/lit/`): verify specific IR transformations using `.ll` inputs with `; CHECK:` directives
 
 All tests must pass across LLVM 17, 18, 19, 21, and 22.

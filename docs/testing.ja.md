@@ -11,6 +11,18 @@ cd build && ctest --output-on-failure
 
 lit ベースの FileCheck テストは `tests/lit/` 配下にあります。テストの概要は `tests/regression/README.md` と `tests/pass-inputs/README.md` を参照してください。
 
+### テストの追加先
+
+`tests/CMakeLists.txt` でパスの実行方法を選び、`check-kagura` ターゲットを定義します。
+`tests/cmake/` 配下の `*Tests.cmake` は CTest への登録を、`run_*.cmake` は個々のテストの実行を担当します。
+
+| テスト | ファイル |
+|:-------|:---------|
+| パスの組み合わせ | C 入力は `tests/pass-inputs/` に置き、`tests/cmake/PassTests.cmake` に登録 |
+| 静的ビルドの CLI フラグ | IR 入力は `tests/lit/` に置き、`tests/cmake/StaticToolTests.cmake` に登録 |
+| ランタイムとコンパイラの共通処理 | ランタイムは `tests/runtime/`、コンパイラの共通処理は `tests/support/` |
+| 統合・回帰テスト | `tests/integration/` と `tests/regression/` にそれぞれ実行スクリプトを置き、パスの実行には `tests/cmake/kagura_driver.cmake` を使用 |
+
 ## 再現可能ビルドの検証
 
 固定シードでビルドした2回の出力がバイト単位で同一であることを検証:

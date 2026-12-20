@@ -79,6 +79,6 @@ if(FILECHECK_EXECUTABLE)
       -DFILECHECK=${FILECHECK_EXECUTABLE}
       -DLIT_DIR=${CMAKE_CURRENT_SOURCE_DIR}/lit
       -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/vacuity
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/check_lit_vacuity.cmake
+      -P ${CMAKE_CURRENT_LIST_DIR}/check_lit_vacuity.cmake
   )
 endif()

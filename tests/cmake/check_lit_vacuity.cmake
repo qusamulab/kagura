@@ -133,7 +133,7 @@ if(_vacuous)
     "  ${OPT} -passes=verify -S <file> | ${FILECHECK} <file>\n"
     "Fix by checking for something only the transform produces, or — if the "
     "test is a deliberate 'the pass must decline this input' test — add it to "
-    "ALLOWED_VACUOUS in tests/check_lit_vacuity.cmake.")
+    "ALLOWED_VACUOUS in tests/cmake/check_lit_vacuity.cmake.")
 endif()
 
 message(STATUS "lit vacuity guard: ${_checked} FileCheck tests, none vacuous")

@@ -1,11 +1,12 @@
 # tests/pass-inputs/
 
-C source files used as inputs for **pass-level tests** (`tests/CMakeLists.txt`).
+C source files used as inputs for **pass-level tests** (`tests/cmake/PassTests.cmake`).
 
 Each file is:
-1. Compiled to LLVM bitcode (`clang -O0 -emit-llvm`)
-2. Passed through `opt --load-pass-plugin` with a specific kagura pass
-3. Checked for crash-free execution (no semantic output comparison)
+
+1. Compiled to LLVM IR at both `-O0` and `-O2`
+2. Transformed by `opt --load-pass-plugin` or the static `kagura-opt` driver
+3. Checked by the LLVM verifier without comparing program output
 
 These files may contain kagura annotation attributes and are **not** expected
 to produce stable output as standalone binaries — they exist only to exercise

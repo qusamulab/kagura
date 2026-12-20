@@ -58,7 +58,7 @@
 
 cmake_minimum_required(VERSION 3.14)
 
-include(${CMAKE_CURRENT_LIST_DIR}/../kagura_driver.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/kagura_driver.cmake)
 kagura_require_driver(run_integration_test.cmake)
 
 if(NOT DEFINED REQUIRE_IR OR REQUIRE_IR STREQUAL "")
