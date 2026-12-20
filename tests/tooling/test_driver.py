@@ -37,6 +37,20 @@ class DriverTests(unittest.TestCase):
         path.write_text(text)
         return path
 
+    def test_project_commands_in_build_tree(self):
+        def project(*args):
+            return subprocess.run([sys.executable, "-S", options.driver, *args],
+                                  cwd=self.root, capture_output=True, text=True,
+                                  check=True, timeout=30).stdout
+
+        project("init", "--profile", "FAST")
+        self.invoke("--config-check", self.root / "kagura.json")
+        self.assertIn("passes", json.loads(project("schema"))["properties"])
+        self.assertEqual(json.loads(project("config-diff", "kagura.json", "kagura.json")), [])
+        result = json.loads(project("doctor", "--llvm-bin", Path(options.clang).parent,
+                                    "--config", "kagura.json"))
+        self.assertTrue(result["compiler_driver_ready"], result)
+
     def test_check_only_validates_all_policy_layers_without_source(self):
         for policy, valid in (({"profile": "CUSTOM", "string": {"scoped": True}}, True),
                               ({"passes": {"str": "yes"}}, False),

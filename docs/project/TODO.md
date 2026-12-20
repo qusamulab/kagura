@@ -16,12 +16,10 @@ These are missing runtime behavior or inaccurate capability claims, independent 
 
 | ID | Feature | Priority | Remaining work |
 |:---|:--------|:---------|:---------------|
-| — | Regression corpus expansion | Medium | The corpus has 8 cases covering EH, PHI-heavy, vararg, empty and large-function shapes. Add dedicated cases for passes that still lack them. |
 | — | Advanced protection-target inference | Low | `AutoSelect.cpp` already scores cyclomatic complexity, instruction count, string references, allocas and external calls. Remaining extensions are symbol-name / call-graph features and optionally ML-based recommendations; do not reimplement the existing heuristic selection. |
 | — | Machine code / backend-level obfuscation | Low | Add assembler / MachineFunction-level transforms after instruction selection. Coordinate any code-range metadata work with D.6. |
 | — | White-box cryptography | Low | Investigate white-box AES/TDES key encoding and its security limits against memory disclosure and key extraction. |
-| — | Device farm tests (iOS/Android real devices) | Low | Run representative integration tests on physical devices through a cloud device farm. |
-| B.3 | End-to-end deterministic builds | Low | `scripts/ci/verify-reproducible.sh` already checks a subset of passes at the IR level. Extend coverage and assert byte-identical linked binaries for fixed inputs, seed and toolchain, accounting for paths and linker metadata. |
+| — | Device farm tests (iOS/Android real devices) | Low | Connect the opt-in ARM64 smoke tests in `tests/device/` to a cloud device farm. Hosted CI currently cross-links only. |
 | C.2 | Automated MBA expression generation | Low | Replace or extend fixed substitution patterns with automatically generated, Z3-verified equivalent expressions. |
 
 ## Out of current scope

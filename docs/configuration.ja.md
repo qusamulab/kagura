@@ -4,6 +4,41 @@ Kagura は `-kagura-config=<path>` で JSON ポリシーファイルを受け取
 
 ただし **すべての** `-kagura-*` フラグを網羅しているわけではありません。ビルドシステム系スイッチ (`-kagura-lto-safe`, `-kagura-o0-protect`, `-kagura-build-id`)、レポート系スイッチ (`-kagura-metrics`, `-kagura-symmap`, `-kagura-symmap-out`, `-kagura-audit`)、`-kagura-autoselect`、`-kagura-vtp` にはポリシーファイル上のキーが存在せず、コマンドラインで渡す必要があります。[チューニングパラメータ](tuning.md#what-is-settable-from-a-policy-file) を参照してください。これらを `"passes"` や `"tuning"` に書くと、代わりに使うべきフラグ名を示す警告が出ます。
 
+## プロジェクトの初期設定
+
+インストール済みの `kagura`、ビルド先の `build/bin/kagura`、または
+`python3 scripts/cli/kagura-cli.py` で実行できます。LLVM が必要なのは環境診断だけです。
+
+```bash
+kagura init --profile BALANCED
+kagura schema -o kagura.schema.json
+kagura doctor --config kagura.json
+kagura init --profile FAST -o fast.json
+kagura config-diff kagura.json fast.json
+```
+
+`init` の既定値は BALANCED です。`init` と `schema` は既存ファイルを上書きしません。
+VS Code で入力候補を表示するには、次の設定を `.vscode/settings.json` に追加します。
+コンパイラの厳格な検証を通すため、ポリシー本体にエディタ用のキーを加える必要はありません。
+
+```json
+{
+  "json.schemas": [
+    {"fileMatch": ["/kagura.json"], "url": "./kagura.schema.json"}
+  ]
+}
+```
+
+スキーマは同梱のパス一覧から生成するので、更新時に再生成してください。
+同じキーの重複や別名の衝突は Python CLI の `config-check` で検出できます。
+`config-diff` は両方のファイルを検証し、変更箇所を JSON Pointer と変更前後の値で返します。
+プロファイル名の大小文字とオプション名の表記ゆれを吸収し、配列の順序は維持します。
+プロファイルが暗黙に設定する既定値は展開しません。
+
+`doctor` は JSON で診断結果を返します。LLVM は `--llvm-bin` または `LLVM_PREFIX`、
+プラグインは `--plugin` で指定できます。ドライバが使えない場合や指定したポリシーが
+無効な場合は非ゼロで終了します。対象 SDK とのリンクは別途確認してください。
+
 ## JSON DSL
 
 ```json

@@ -29,12 +29,50 @@ The `run_*.cmake` scripts execute individual tests.
 
 ## Reproducible build verification
 
-Verify that a fixed seed produces byte-identical IR across two builds:
+The script builds a standalone C program in two fresh directories and
+compares the original and transformed IR, object files and executables.
+It uses fixed source, seed, build ID and toolchain, maps path prefixes and
+compares all linker metadata. This checks one pipeline on the current host.
+Optional arguments in order are plugin path, C file with `main`, seed and build ID.
 
 ```bash
 ./scripts/ci/verify-reproducible.sh
-# [kagura-repro] PASS: Both builds produced identical IR.
+# [kagura-repro] PASS: identical IR, object files and linked binaries.
 ```
+
+## Build history and test reports
+
+Set `BUILD_MS` to the measured build time in milliseconds. Use CTest 3.21+
+for JUnit output. Run the report command even if tests fail.
+
+```bash
+ctest --test-dir build --output-junit results.xml
+build/bin/kagura build-report --binary build/bin/kagura-opt \
+  --elapsed-ms "$BUILD_MS" --junit build/results.xml \
+  --history build/history.jsonl --label "$(git rev-parse --short HEAD)" \
+  -o build/report.html
+```
+
+The standalone HTML shows the latest test results and compares size and time
+with the last snapshot. Use a separate JSONL history per binary and build
+configuration, with one writer at a time. Failed tests produce a report and
+exit code 1. Empty suites are rejected. The Linux LLVM 19 job uploads
+`kagura-linux-llvm19-report` and restores per-ref history when a cache exists.
+
+## Mobile smoke tests
+
+Set `LLVM_PREFIX` and `PLUGIN` to matching host LLVM and plugin paths.
+`NDK_BIN` points to the NDK toolchain's host `bin` directory. iOS requires Xcode.
+
+```bash
+python3 tests/device/smoke.py android --plugin "$PLUGIN" --ndk-bin "$NDK_BIN" --build-only
+python3 tests/device/smoke.py ios --plugin "$PLUGIN" --build-only
+```
+
+These commands verify a transformation and cross-link an ARM64 executable.
+For a device run, replace `--build-only` with `--device SERIAL` for Android or
+`--device UDID --profile PATH --identity NAME` for iOS. See
+`tests/device/README.md` for signing requirements and device changes.
 
 ## Differential testing
 

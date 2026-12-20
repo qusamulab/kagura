@@ -14,6 +14,43 @@ key and must be passed on the command line. See
 of them into `"passes"` or `"tuning"` now produces a warning that names the
 flag to use instead.
 
+## Start a project
+
+Use the installed driver, `build/bin/kagura`, or `python3 scripts/cli/kagura-cli.py`.
+Only the toolchain probes need LLVM.
+
+```bash
+kagura init --profile BALANCED
+kagura schema -o kagura.schema.json
+kagura doctor --config kagura.json
+kagura init --profile FAST -o fast.json
+kagura config-diff kagura.json fast.json
+```
+
+`init` defaults to BALANCED. Both `init` and `schema` refuse to overwrite files.
+For VS Code, merge this association into `.vscode/settings.json`. Keep editor
+metadata outside the policy so strict compiler checks accept the file.
+
+```json
+{
+  "json.schemas": [
+    {"fileMatch": ["/kagura.json"], "url": "./kagura.schema.json"}
+  ]
+}
+```
+
+The schema follows the bundled pass catalog. Regenerate it after upgrades.
+Use `config-check` in the Python CLI to catch duplicate keys and conflicting
+aliases that editor validation may miss. `config-diff` validates both files
+and returns authored changes as JSON pointers with before and after values.
+It normalizes profile case and option spelling, preserves list order and
+does not expand implied profile defaults.
+
+`doctor` prints JSON. Supply `--llvm-bin` or set `LLVM_PREFIX` to select LLVM,
+and use `--plugin` for a specific loadable module. It exits nonzero when
+the driver probe fails or a supplied policy is invalid. A successful probe
+does not test linking against a target SDK.
+
 ## JSON DSL
 
 ```json

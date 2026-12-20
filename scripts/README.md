@@ -13,7 +13,7 @@ alongside the scripts, or install `./mcp` when distributing the scripts separate
 
 | Script | What it does |
 |:-------|:-------------|
-| `kagura-cli.py` | Generate or lint a JSON policy file; read back an audit log |
+| `kagura-cli.py` | Initialize, validate and compare policies, generate an editor schema, diagnose LLVM, inspect logs and report build results |
 | `kagura-diff.py` | Section / symbol / string diff between two builds of the same target |
 | `kagura-strip.py` | Post-build hygiene: strip LC_UUID, build IDs and other residual metadata the IR passes cannot reach |
 | `variant_generator.py` | Per-customer / per-app config + key material, so one leaked key does not unlock every build |
@@ -38,7 +38,7 @@ Run these before opening a PR; CI runs them too.
 | Script | What it does |
 |:-------|:-------------|
 | `differential-test.sh` | Compiles each `tests/pass-inputs/` subject plain and obfuscated, runs both, asserts identical stdout |
-| `verify-reproducible.sh` | Compiles twice with a fixed `-kagura-seed` and asserts byte-identical IR |
+| `verify-reproducible.sh` | Compares IR, objects and executables from two clean builds with a fixed seed and build ID |
 | `gen-profiles.py` | Regenerates `integration/profiles/*.json` and the Python catalog from the registry/profile definitions; `--check` fails if stale |
 
 `differential-test.sh` and `verify-reproducible.sh` need a built plugin

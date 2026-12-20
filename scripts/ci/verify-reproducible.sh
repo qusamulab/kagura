@@ -1,23 +1,7 @@
 #!/usr/bin/env bash
-# verify-reproducible.sh — 4.1.12: Reproducible build / deterministic output
-#
-# Compiles a test file twice with a fixed -kagura-seed and asserts that the
-# two LLVM IR outputs are identical.  If any pass produces non-deterministic
-# output the diff will be non-empty and the script exits with status 1.
-#
-# Usage:
-#   ./scripts/ci/verify-reproducible.sh [plugin_path] [input_c_file] [seed]
-#
-# Defaults:
-#   plugin_path  = ./build/lib/KaguraObfuscator.dylib  (macOS)
-#                  ./build/lib/KaguraObfuscator.so      (Linux)
-#   input_c_file = tests/inputs/combined_test.c
-#   seed         = 12345
-#
-# Exit codes:
-#   0  — both builds produced identical IR (reproducible)
-#   1  — IR differs (non-deterministic output detected)
-#   2  — usage error or missing tools
+# Compile and link a standalone C program twice with a fixed seed and build ID.
+# Usage: verify-reproducible.sh [plugin_path] [input_c_file] [seed] [build_id]
+# Exit 1 on differences, 2 on missing prerequisites. No output bytes are stripped.
 
 set -euo pipefail
 
@@ -35,6 +19,7 @@ else
 fi
 INPUT="${2:-${REPO_ROOT}/tests/pass-inputs/combined_test.c}"
 SEED="${3:-12345}"
+BUILD_ID="${4:-repro}"
 
 # --------------------------------------------------------------------------
 # Tool resolution
@@ -81,69 +66,45 @@ if [[ ! -f "${INPUT}" ]]; then
     exit 2
 fi
 
-# --------------------------------------------------------------------------
-# Obfuscation flags (safe subset: passes that do not require pre-demoted PHIs)
-# These passes are stable at O0 IR and stress-test the PRNG seed determinism.
-# --------------------------------------------------------------------------
-KAGURA_FLAGS=(
-    "-kagura-str"
-    "-kagura-bbs"
-    "-kagura-bbr"
-    "-kagura-dci"
-    "-kagura-seed=${SEED}"
-)
-
+# Resolve relative arguments before changing to each clean build directory.
+absolute_path() {
+    (cd "$(dirname "$1")" && printf '%s/%s\n' "$PWD" "$(basename "$1")")
+}
+CLANG="$(absolute_path "$CLANG")"
+OPT="$(absolute_path "$OPT")"
+PLUGIN="$(absolute_path "$PLUGIN")"
+INPUT="$(absolute_path "$INPUT")"
 TMPDIR_WORK="$(mktemp -d)"
 trap 'rm -rf "${TMPDIR_WORK}"' EXIT
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1704067200}"
 
-IR_BASE="${TMPDIR_WORK}/input.ll"
-IR_OUT1="${TMPDIR_WORK}/out1.ll"
-IR_OUT2="${TMPDIR_WORK}/out2.ll"
+build_once() (
+    mkdir "$1"
+    cd "$1"
+    # Relative intermediate names keep the IR module ID and object name stable.
+    # Map both source and build paths before code generation, including __FILE__.
+    "$CLANG" -O0 -Xclang -disable-O0-optnone -S -emit-llvm -Werror=date-time \
+        "-ffile-prefix-map=$(dirname "$INPUT")=src" "-ffile-prefix-map=$PWD=build" \
+        -o input.ll "$INPUT"
+    "$OPT" -load-pass-plugin="$PLUGIN" -kagura-seed="$SEED" -kagura-build-id="$BUILD_ID" \
+        -passes="kagura-str,function(kagura-bbr,kagura-bbs,kagura-dci,kagura-sub,kagura-cse-break),verify" \
+        -S -o transformed.ll input.ll
+    "$CLANG" -c transformed.ll -o subject.o
+    "$CLANG" subject.o -o subject
+)
 
-# --------------------------------------------------------------------------
-# Step 1: Compile to LLVM IR (unoptimised, no kagura yet)
-# --------------------------------------------------------------------------
-echo "[kagura-repro] Compiling input to IR..."
-"${CLANG}" -O0 -S -emit-llvm -o "${IR_BASE}" "${INPUT}"
-
-# --------------------------------------------------------------------------
-# Step 2: Run kagura twice with the same seed
-# --------------------------------------------------------------------------
-run_kagura() {
-    local out="$1"
-    # kagura-str / kagura-str-aes are module passes.
-    # kagura-bbr / kagura-bbs / kagura-dci are function passes — wrap with
-    # function(...) so opt's pipeline parser sees them as function passes.
-    "${OPT}" \
-        -load-pass-plugin="${PLUGIN}" \
-        -passes="kagura-str,function(kagura-bbr,kagura-bbs,kagura-dci)" \
-        "${KAGURA_FLAGS[@]}" \
-        -S -o "${out}" "${IR_BASE}"
-}
-
-echo "[kagura-repro] Build 1 (seed=${SEED})..."
-run_kagura "${IR_OUT1}"
-
-echo "[kagura-repro] Build 2 (seed=${SEED})..."
-run_kagura "${IR_OUT2}"
-
-# --------------------------------------------------------------------------
-# Step 3: Compare
-# --------------------------------------------------------------------------
-echo "[kagura-repro] Comparing outputs..."
-if diff -u "${IR_OUT1}" "${IR_OUT2}" > /dev/null 2>&1; then
-    echo "[kagura-repro] PASS: Both builds produced identical IR."
-    echo "               Plugin:  ${PLUGIN}"
-    echo "               Input:   ${INPUT}"
-    echo "               Seed:    ${SEED}"
-    exit 0
-else
-    echo "[kagura-repro] FAIL: IR outputs differ — non-deterministic output detected."
-    echo "               Plugin:  ${PLUGIN}"
-    echo "               Input:   ${INPUT}"
-    echo "               Seed:    ${SEED}"
-    echo ""
-    echo "--- Diff (first 80 lines) ---"
-    diff -u "${IR_OUT1}" "${IR_OUT2}" | head -80 || true
-    exit 1
-fi
+echo "[kagura-repro] Building twice (seed=$SEED, build ID=$BUILD_ID)..."
+build_once "$TMPDIR_WORK/first"
+build_once "$TMPDIR_WORK/second"
+for file in input.ll transformed.ll subject.o subject; do
+    first="$TMPDIR_WORK/first/$file"
+    second="$TMPDIR_WORK/second/$file"
+    if ! cmp "$first" "$second"; then
+        echo "[kagura-repro] FAIL: $file differs" >&2
+        if [[ "$file" == *.ll ]]; then
+            diff -u "$first" "$second" | head -80 || true
+        fi
+        exit 1
+    fi
+done
+echo "[kagura-repro] PASS: identical IR, object files and linked binaries."

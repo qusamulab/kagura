@@ -26,6 +26,13 @@ CLI_ONLY = {
 LAYER_KEYS = {"profile", "passes", "tuning", "string", "allowlist", "denylist", "protect"}
 
 
+def tuning_max(entry: dict) -> int:
+    if "[0-100]" in entry["description"]:
+        return 100
+    # LLVM JSON getAsInteger is signed.
+    return (1 << (63 if entry["type"] == "uint64_t" else 32)) - 1
+
+
 def validate_config(config: object) -> dict:
     """Return all authoring errors, including settings LLVM would silently ignore."""
     data = catalog()
@@ -79,12 +86,9 @@ def validate_config(config: object) -> dict:
                 elif key not in known:
                     unknown(spelling, item_path, set(known) | ({"dwarf"} if section == "passes" else set()))
                 elif section == "tuning":
-                    maximum = min((1 << (64 if known[key]["type"] == "uint64_t" else 32)) - 1,
-                                  (1 << 63) - 1)  # LLVM JSON getAsInteger is signed.
+                    maximum = tuning_max(known[key])
                     if type(value) is not int or not 0 <= value <= maximum:
                         error(item_path, f"Expected an integer in [0, {maximum}].")
-                    elif "[0-100]" in known[key]["description"] and value > 100:
-                        error(item_path, "Expected a probability in [0, 100].")
                 elif type(value) is not bool:
                     error(item_path, "Expected a boolean.")
         for key in ("allowlist", "denylist", "protect"):
@@ -157,3 +161,69 @@ def generate_config(profile: str = "BALANCED", passes: dict | None = None,
         flags.append("Scoped buffers require readonly, noncapturing, nonthrowing consumers; escaped or unsupported literals remain persistent.")
     flags.append("Verify target support and measure overhead; this policy does not prove protection strength.")
     return {"config": config, "notes": flags}
+
+
+def policy_schema() -> dict:
+    """Generate editor completion from the same catalog used for validation."""
+    data = catalog()
+
+    def obj(properties):
+        return {"type": "object", "properties": properties, "additionalProperties": False}
+
+    profiles = [*data["profiles"], "CUSTOM"]
+    layer = {"profile": {"type": "string", "examples": profiles, "pattern":
+                         "^(?:" + "|".join("".join(f"[{c}{c.lower()}]" for c in name)
+                                           for name in profiles) + ")$"}}
+    for section in ("passes", "tuning", "string"):
+        properties, aliases = {}, {}
+        for key, entry in data[section].items():
+            spec = {"description": entry["description"], "type": "boolean"}
+            if section == "tuning":
+                spec.update(type="integer", minimum=0, maximum=tuning_max(entry),
+                            default=entry["default"])
+            properties[key] = spec
+            if "_" in key:
+                aliases["^" + key.replace("_", "[-_]") + "$"] = spec
+        if section == "passes":
+            properties["dwarf"] = {"enum": ["keep", "strip", "obfuscate"]}
+        layer[section] = obj(properties)
+        if aliases:
+            layer[section]["patternProperties"] = aliases
+    for key in ("allowlist", "denylist", "protect"):
+        layer[key] = {"type": "array", "items": {"type": "string", "pattern": "^[^,]+$"}}
+    return {"$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "Kagura policy", "$defs": {"layer": obj(layer)},
+            **obj({**{k: {"$ref": f"#/$defs/layer/properties/{k}"} for k in layer},
+                   "flavors": {"type": "object", "additionalProperties": {"$ref": "#/$defs/layer"}},
+                   "audit_out": {"type": "string", "minLength": 1}, "_generated": {}})}
+
+
+def config_diff(before: dict, after: dict) -> list[dict]:
+    """Compare authored settings, preserving array order and flavor names."""
+    def normalize(config):
+        checked = validate_config(config)
+        if not checked["valid"]:
+            raise ValueError(json.dumps(checked["errors"]))
+        result = deepcopy(config)
+        for layer in (result, *result.get("flavors", {}).values()):
+            if "profile" in layer:
+                layer["profile"] = layer["profile"].upper()
+            for section in ("passes", "tuning", "string"):
+                if section in layer:
+                    layer[section] = {k.replace("-", "_"): v for k, v in layer[section].items()}
+        return result
+
+    def changes(left, right, path):
+        if isinstance(left, dict) and isinstance(right, dict):
+            for key in sorted(left.keys() | right.keys()):
+                pointer = path + "/" + key.replace("~", "~0").replace("/", "~1")
+                if key not in right:
+                    yield {"path": pointer, "before": left[key]}
+                elif key not in left:
+                    yield {"path": pointer, "after": right[key]}
+                else:
+                    yield from changes(left[key], right[key], pointer)
+        elif left != right or type(left) is not type(right):
+            yield {"path": path, "before": left, "after": right}
+
+    return list(changes(normalize(before), normalize(after), ""))

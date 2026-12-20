@@ -2,6 +2,10 @@ import os
 
 import lit.formats
 
+# Upstream clang may rely on the selected macOS SDK to find libSystem.
+if "SDKROOT" in os.environ:
+    config.environment["SDKROOT"] = os.environ["SDKROOT"]
+
 config.name = "kagura"
 # The internal shell, not the external one: lit 23 removes `execute_external`,
 # and every RUN line here is plain `%opt ... | %FileCheck ...` that the internal

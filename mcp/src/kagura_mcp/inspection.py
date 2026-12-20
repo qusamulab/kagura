@@ -56,21 +56,24 @@ class Workspace:
 
 
 def doctor(workspace: Workspace, llvm_bin: Path | None = None,
-           plugin: Path | None = None) -> dict:
+           plugin: Path | None = None, *, driver_dir: Path | None = None) -> dict:
     tools = {}
     warnings = []
     for name in ("clang", "llvm-config", "opt", "kagura-opt", "kagura", "llvm-nm", "nm", "llvm-size", "size", "strings"):
         candidates = []
+        if driver_dir and name in {"kagura-opt", "kagura"}:
+            candidates.append(driver_dir / name)
         if llvm_bin:
             candidates.append(llvm_bin / name)
         if name in {"kagura-opt", "kagura"}:
             candidates.append(workspace.root / "build" / "bin" / name)
-        path = next((str(p) for p in candidates if p.is_file()), None) or shutil.which(name)
+        path = next((str(p.resolve()) for p in candidates if p.is_file()), None)
         # Windows' native find-on-PATH appends .exe; also support explicit --llvm-bin.
         if not path:
             path = next((str(p.with_suffix(ext)) for p in candidates
                          for ext in ((".cmd",) if name == "kagura" else (".exe",))
                          if p.with_suffix(ext).is_file()), None)
+        path = path or shutil.which(name)
         tools[name] = {"path": path}
         if path and name in ("clang", "llvm-config", "opt", "kagura-opt"):
             args = [path]
