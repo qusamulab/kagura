@@ -56,6 +56,8 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/ValueMap.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Utils/Cloning.h"
@@ -195,60 +197,49 @@ static std::string makeHelperName(const Function &Parent, unsigned Index,
 /// Blocks with more live-ins are skipped to keep the generated ABI sane.
 static constexpr unsigned MaxArgs = 8;
 
-/// Try to extract BB into a new helper function.
-/// Returns true if extraction succeeded and the CFG was modified.
-static bool extractBlock(BasicBlock *BB, unsigned Index, PRNG &RNG) {
-  Function *ParentFn = BB->getParent();
-  Module *M = ParentFn->getParent();
-  LLVMContext &Ctx = M->getContext();
-
-  // --- Precondition checks (guard) ---
-
+/// Precondition guard for extraction: returns true only if BB can be safely
+/// outlined into a separate helper function.
+static bool isExtractableBlock(const BasicBlock &BB) {
   // Skip if PHI nodes are present.
-  if (isa<PHINode>(BB->front()))
+  if (isa<PHINode>(BB.front()))
     return false;
 
-  // Skip if the block contains unsafe calls (invoke, indirect, intrinsic, vararg).
-  // Simple direct calls to non-intrinsic functions are safe to extract.
-  if (hasUnsafeCallInsts(*BB))
+  // Skip if the block contains unsafe calls (invoke, indirect, intrinsic,
+  // vararg).  Simple direct calls to non-intrinsic functions are safe.
+  if (hasUnsafeCallInsts(BB))
     return false;
 
   // Skip exit blocks (return / unreachable).
-  if (isExitBlock(*BB))
+  if (isExitBlock(BB))
     return false;
 
   // Skip blocks holding values that cannot survive the move to another frame.
-  if (hasUnrelocatableInsts(*BB))
+  if (hasUnrelocatableInsts(BB))
     return false;
 
   // We only handle blocks with exactly one unconditional branch as terminator.
-  auto *Term = dyn_cast<BranchInst>(BB->getTerminator());
+  const auto *Term = dyn_cast<BranchInst>(BB.getTerminator());
   if (!Term || !Term->isUnconditional())
     return false;
 
   // Nothing to outline if the block is just a branch.
-  if (&BB->front() == Term)
+  if (&BB.front() == Term)
     return false;
 
-  // --- Live-in / live-out computation ---
+  return true;
+}
 
-  std::vector<Value *> LiveIns = collectLiveIns(BB);
-
-  // Values computed in BB but consumed by the rest of the function.  The helper
-  // returns void, so each of them is handed back through a caller-allocated
-  // out-parameter: the helper stores into it, the caller reloads it right after
-  // the call and rewires the outside uses to that load.
-  //
-  // Getting this wrong is what made the pass miscompile: the previous version
-  // simply erased BB's instructions, leaving every outside user (and every
-  // later instruction of BB itself, since the erase ran front-to-back) pointing
-  // at freed memory.  The recycled allocations then showed up as
-  // "PHI node operands are not the same type as the result" — or crashed opt
-  // outright.
-  std::vector<Instruction *> LiveOuts = collectLiveOuts(BB);
-
-  if (LiveIns.size() + LiveOuts.size() > MaxArgs)
-    return false; // too many arguments
+/// Create the outlined helper function for BB.  LiveIns become the leading
+/// value parameters; each LiveOut is returned through a trailing
+/// caller-allocated out-parameter — the helper stores into it, and the caller
+/// (see rewireCallerForExtraction) reloads it right after the call.
+static Function *buildExtractionHelper(BasicBlock *BB,
+                                       ArrayRef<Value *> LiveIns,
+                                       ArrayRef<Instruction *> LiveOuts,
+                                       unsigned Index, PRNG &RNG) {
+  Function *ParentFn = BB->getParent();
+  Module *M = ParentFn->getParent();
+  LLVMContext &Ctx = M->getContext();
 
   // --- Build the helper function signature ---
 
@@ -331,7 +322,23 @@ static bool extractBlock(BasicBlock *BB, unsigned Index, PRNG &RNG) {
     HelperB.CreateStore(VMap[LiveOuts[I]], OutArgs[I]);
   HelperB.CreateRetVoid();
 
-  // --- Replace BB's body in the parent function with a call + branch ---
+  return Helper;
+}
+
+/// Replace BB's body in the parent function with a call into Helper, reloading
+/// each live-out from its out-parameter slot and rewiring outside uses to the
+/// reloaded value.
+///
+/// LiveOuts must be in the same order buildExtractionHelper appended their
+/// out-parameters: getting that alignment wrong is what historically made this
+/// pass miscompile (outside users, and later in-block instructions, were left
+/// pointing at freed memory, which surfaced as "PHI node operands are not the
+/// same type as the result" or crashed opt outright).
+static void rewireCallerForExtraction(BasicBlock *BB, Function *Helper,
+                                      ArrayRef<Value *> LiveIns,
+                                      ArrayRef<Instruction *> LiveOuts) {
+  Function *ParentFn = BB->getParent();
+  FunctionType *HelperTy = Helper->getFunctionType();
 
   // One static alloca per live-out, in the parent's entry block so that
   // extracting a block inside a loop does not grow the stack per iteration.
@@ -377,7 +384,24 @@ static bool extractBlock(BasicBlock *BB, unsigned Index, PRNG &RNG) {
       break;
     Orig->eraseFromParent();
   }
+}
 
+/// Try to extract BB into a new helper function.
+/// Returns true if extraction succeeded and the CFG was modified.
+static bool extractBlock(BasicBlock *BB, unsigned Index, PRNG &RNG) {
+  if (!isExtractableBlock(*BB))
+    return false;
+
+  // Values live into BB become helper arguments; values computed in BB but
+  // consumed elsewhere are returned through out-parameters.
+  std::vector<Value *> LiveIns = collectLiveIns(BB);
+  std::vector<Instruction *> LiveOuts = collectLiveOuts(BB);
+
+  if (LiveIns.size() + LiveOuts.size() > MaxArgs)
+    return false; // too many arguments
+
+  Function *Helper = buildExtractionHelper(BB, LiveIns, LiveOuts, Index, RNG);
+  rewireCallerForExtraction(BB, Helper, LiveIns, LiveOuts);
   return true;
 }
 
