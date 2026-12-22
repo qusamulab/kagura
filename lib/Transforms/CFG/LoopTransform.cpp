@@ -144,18 +144,14 @@ static bool insertOpaqueInvariant(Loop *L, Function *F) {
 /// After splitting all uses of the original phi are replaced with the combined
 /// 64-bit value, making the induction variable appear as two separate counters
 /// to simple pattern-matching analyses.
-static bool splitLoopCounter(Loop *L, IRBuilder<> &EntryB) {
-  BasicBlock *Header  = L->getHeader();
-  BasicBlock *Latch   = L->getLoopLatch();
+/// Scan L's header for a simple integer induction variable PHI of the form
+/// `phi [ C, Preheader ], [ phi + Step, Latch ]`. On a match, returns the PHI
+/// and writes its Add step instruction into StepInst; returns nullptr if no
+/// such induction variable exists. Assumes L has a latch and a preheader.
+static PHINode *findInductionPhi(Loop *L, BinaryOperator *&StepInst) {
+  BasicBlock *Header    = L->getHeader();
+  BasicBlock *Latch     = L->getLoopLatch();
   BasicBlock *Preheader = L->getLoopPreheader();
-
-  if (!Latch || !Preheader)
-    return false;
-
-  // Find a PHI node that looks like a simple integer induction variable:
-  // phi [ C, Preheader ], [ phi + Step, Latch ]
-  PHINode *IndVar = nullptr;
-  BinaryOperator *StepInst = nullptr;
 
   for (auto &Phi : Header->phis()) {
     if (!Phi.getType()->isIntegerTy(64) && !Phi.getType()->isIntegerTy(32))
@@ -179,12 +175,24 @@ static bool splitLoopCounter(Loop *L, IRBuilder<> &EntryB) {
     if (BO->getOperand(0) != &Phi && BO->getOperand(1) != &Phi)
       continue;
 
-    IndVar   = &Phi;
     StepInst = BO;
-    break;
+    return &Phi;
   }
 
-  if (!IndVar || !StepInst)
+  return nullptr;
+}
+
+static bool splitLoopCounter(Loop *L, IRBuilder<> &EntryB) {
+  BasicBlock *Header  = L->getHeader();
+  BasicBlock *Latch   = L->getLoopLatch();
+  BasicBlock *Preheader = L->getLoopPreheader();
+
+  if (!Latch || !Preheader)
+    return false;
+
+  BinaryOperator *StepInst = nullptr;
+  PHINode *IndVar = findInductionPhi(L, StepInst);
+  if (!IndVar)
     return false;
 
   // Only handle 64-bit induction variables (most natural for splitting).

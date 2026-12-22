@@ -23,7 +23,9 @@ using namespace llvm;
 
 namespace kagura {
 
-static bool flattenFunction(Function &F, PRNG &RNG) {
+/// Eligibility guard for flattening. Returns true only if F's control flow can
+/// be safely rewritten into a switch-based state machine.
+static bool canFlatten(Function &F) {
   if (F.isDeclaration() || F.size() < 3)
     return false;
   if (hasExceptionHandling(F))
@@ -44,6 +46,52 @@ static bool flattenFunction(Function &F, PRNG &RNG) {
   // Checked before demotePhis() so that declining leaves the function
   // untouched; demotion does not change a terminator's kind.
   if (!isa<BranchInst>(F.getEntryBlock().getTerminator()))
+    return false;
+
+  return true;
+}
+
+/// Rewrite one work block's terminator for the flattened dispatch: instead of
+/// branching directly, store the successor's case value into SwitchVar and jump
+/// to LoopEnd (which loops back to the dispatcher). Return/unreachable
+/// terminators, and anything that is not a BranchInst, are left untouched.
+static void rewireFlattenedTerminator(
+    BasicBlock *BB, const std::map<BasicBlock *, uint32_t> &CaseMap,
+    Value *SwitchVar, BasicBlock *LoopEnd, Type *Int32Ty) {
+  Instruction *Term = BB->getTerminator();
+  IRBuilder<> TB(Term);
+
+  if (isa<ReturnInst>(Term))
+    return; // returns exit the function directly
+
+  auto *Br = dyn_cast<BranchInst>(Term);
+  if (!Br)
+    return; // other terminators (e.g. unreachable) left unchanged
+
+  auto caseValue = [&](BasicBlock *Succ) -> uint32_t {
+    auto It = CaseMap.find(Succ);
+    return It != CaseMap.end() ? It->second : 0;
+  };
+
+  if (Br->isUnconditional()) {
+    uint32_t NextVal = caseValue(Br->getSuccessor(0));
+    TB.CreateStore(ConstantInt::get(Int32Ty, NextVal), SwitchVar);
+  } else {
+    // Conditional: use a select to pick the next case value.
+    uint32_t TV = caseValue(Br->getSuccessor(0));
+    uint32_t FV = caseValue(Br->getSuccessor(1));
+    auto *Sel = TB.CreateSelect(Br->getCondition(),
+                                ConstantInt::get(Int32Ty, TV),
+                                ConstantInt::get(Int32Ty, FV),
+                                "kagura.sel");
+    TB.CreateStore(Sel, SwitchVar);
+  }
+  Br->eraseFromParent();
+  IRBuilder<>(BB).CreateBr(LoopEnd);
+}
+
+static bool flattenFunction(Function &F, PRNG &RNG) {
+  if (!canFlatten(F))
     return false;
 
   LLVMContext &Ctx = F.getContext();
@@ -157,39 +205,7 @@ static bool flattenFunction(Function &F, PRNG &RNG) {
   // Step 7: Wire each work block into the switch
   for (auto *BB : WorkBlocks) {
     Switch->addCase(ConstantInt::get(Int32Ty, CaseMap[BB]), BB);
-
-    Instruction *Term = BB->getTerminator();
-    IRBuilder<> TB(Term);
-
-    if (isa<ReturnInst>(Term))
-      continue; // returns exit the function directly
-
-    if (auto *Br = dyn_cast<BranchInst>(Term)) {
-      if (Br->isUnconditional()) {
-        BasicBlock *Succ = Br->getSuccessor(0);
-        uint32_t NextVal =
-            CaseMap.count(Succ) ? CaseMap[Succ] : 0;
-        TB.CreateStore(ConstantInt::get(Int32Ty, NextVal), SwitchVar);
-        Br->eraseFromParent();
-        IRBuilder<>(BB).CreateBr(LoopEnd);
-      } else {
-        // Conditional: use select to pick the next case value
-        BasicBlock *TBB = Br->getSuccessor(0);
-        BasicBlock *FBB = Br->getSuccessor(1);
-        uint32_t TV = CaseMap.count(TBB) ? CaseMap[TBB] : 0;
-        uint32_t FV = CaseMap.count(FBB) ? CaseMap[FBB] : 0;
-        Value *Cond = Br->getCondition();
-        auto *Sel   = TB.CreateSelect(Cond,
-                                      ConstantInt::get(Int32Ty, TV),
-                                      ConstantInt::get(Int32Ty, FV),
-                                      "kagura.sel");
-        TB.CreateStore(Sel, SwitchVar);
-        Br->eraseFromParent();
-        IRBuilder<>(BB).CreateBr(LoopEnd);
-      }
-      continue;
-    }
-    // Other terminators: leave unchanged (e.g., unreachable)
+    rewireFlattenedTerminator(BB, CaseMap, SwitchVar, LoopEnd, Int32Ty);
   }
 
   return true;
