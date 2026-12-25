@@ -1,4 +1,4 @@
-/*===-- runtime/swift_protection.c - Swift metadata countermeasures -------===
+/*===-- runtime/ios/swift_protection.c - Swift metadata countermeasures ---===
  *
  * Swift metadata / demangling countermeasure.
  *

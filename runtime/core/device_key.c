@@ -1,4 +1,4 @@
-/*===-- runtime/device_key.c - Device-bound key derivation ----------------===
+/*===-- runtime/core/device_key.c - Device-bound key derivation -----------===
  *
  * Derive encryption keys that are bound to the specific device,
  *        so that a string blob extracted from one device cannot be decrypted

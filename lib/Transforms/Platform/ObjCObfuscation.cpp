@@ -82,129 +82,128 @@ static std::string scrambleName(StringRef Original, PRNG &RNG) {
   return Result;
 }
 
-PreservedAnalyses ObjCObfuscationPass::run(Module &M,
-                                            ModuleAnalysisManager &) {
-  // 4.1.7: ObjC metadata is only meaningful on Apple targets (iOS, macOS,
-  // tvOS, watchOS).  Skip on Android and Linux to avoid false-positive matches
-  // on globals with similar section names in non-Apple toolchains.
-  // kagura::getModuleTriple() handles the getTargetTriple() API difference
-  // between LLVM versions (returns std::string in 17-19, Triple in 20+).
-  std::string TripleStr = kagura::getModuleTriple(M);
+/// Original name -> obfuscated name, for every name in the module.
+using NameMapping = std::map<std::string, std::string>;
+
+/// ObjC metadata is only meaningful on Apple targets (iOS, macOS, tvOS,
+/// watchOS). A module without a triple is assumed to be one.
+static bool mayTargetApple(const Module &M) {
+  std::string TripleStr = getModuleTriple(M);
   StringRef Triple(TripleStr);
-  bool IsAppleTarget = Triple.contains("apple") || Triple.contains("darwin") ||
-                       Triple.contains("ios") || Triple.contains("macos") ||
-                       Triple.contains("macosx");
-  if (!IsAppleTarget && !TripleStr.empty())
-    return PreservedAnalyses::all();
+  return Triple.empty() || Triple.contains("apple") ||
+         Triple.contains("darwin") || Triple.contains("ios") ||
+         Triple.contains("macos");
+}
 
-  LLVMContext &Ctx = M.getContext();
-  auto RNG = getModulePRNG(M, "ObjCObfuscation");
-
-  // name mapping: original -> obfuscated
-  std::map<std::string, std::string> NameMap;
-
+/// Collect the ObjC name strings that can be rewritten.
+static SmallVector<GlobalVariable *, 32> collectNameGlobals(Module &M) {
   SmallVector<GlobalVariable *, 32> Targets;
   for (auto &GV : M.globals()) {
     if (!GV.hasInitializer() || !isObjCNameSection(GV))
       continue;
     auto *CDA = dyn_cast<ConstantDataArray>(GV.getInitializer());
-    if (!CDA || !CDA->isString())
-      continue;
-    Targets.push_back(&GV);
+    if (CDA && CDA->isString())
+      Targets.push_back(&GV);
   }
+  return Targets;
+}
 
+/// Replace GV's name string with its obfuscated spelling, reusing the one
+/// already chosen if the same name occurred before.
+static void obfuscateNameGlobal(Module &M, GlobalVariable *GV,
+                                NameMapping &NameMap, PRNG &RNG) {
+  StringRef Original =
+      cast<ConstantDataArray>(GV->getInitializer())->getAsString();
+  Original.consume_back(StringRef("\0", 1));
+
+  auto [It, Inserted] = NameMap.try_emplace(Original.str());
+  if (Inserted)
+    It->second = scrambleName(Original, RNG);
+
+  auto *NewConst = ConstantDataArray::getString(M.getContext(), It->second,
+                                                /*AddNull=*/true);
+
+  // Replace the global's initializer with the obfuscated string
+  // (same type size assumed; if different, create a new GV)
+  if (NewConst->getType() == GV->getInitializer()->getType()) {
+    GV->setInitializer(NewConst);
+    return;
+  }
+  auto *NewGV = new GlobalVariable(
+      M, NewConst->getType(), GV->isConstant(), GV->getLinkage(), NewConst,
+      GV->getName(), GV, GV->getThreadLocalMode(), GV->getAddressSpace(),
+      GV->isExternallyInitialized());
+  NewGV->setSection(GV->getSection());
+  NewGV->setAlignment(GV->getAlign());
+  GV->replaceAllUsesWith(NewGV);
+  GV->eraseFromParent();
+}
+
+/// Store the mapping as a module-level global for the runtime.
+/// Format: null-terminated pairs: original\0obfuscated\0 ... \0
+static void emitNameMap(Module &M, const NameMapping &NameMap) {
+  std::string MapData;
+  for (auto &[Orig, Obf] : NameMap) {
+    MapData += Orig;
+    MapData += '\0';
+    MapData += Obf;
+    MapData += '\0';
+  }
+  MapData += '\0'; // double null = end of table
+
+  auto *MapConst =
+      ConstantDataArray::getString(M.getContext(), MapData, /*AddNull=*/false);
+  new GlobalVariable(M, MapConst->getType(), true, GlobalValue::PrivateLinkage,
+                     MapConst, "kagura_objc_name_map");
+}
+
+/// 4.2.3: Emit a module constructor that registers all name remappings with
+/// the runtime so NSClassFromString / NSProtocolFromString and KVO key-path
+/// lookups continue to work with obfuscated names. It calls
+///   void kagura_objc_register_remap(const char *original,
+///                                   const char *obfuscated);
+/// for each pair in the mapping.
+static void emitRemapConstructor(Module &M, const NameMapping &NameMap) {
+  LLVMContext &Ctx = M.getContext();
+  auto *PtrTy = PointerType::getUnqual(Ctx);
+  auto *RemapFTy = FunctionType::get(Type::getVoidTy(Ctx), {PtrTy, PtrTy}, false);
+  FunctionCallee RemapFn =
+      M.getOrInsertFunction("kagura_objc_register_remap", RemapFTy);
+
+  auto *Ctor = createCtorFunction(M, "kagura_objc_remap_ctor");
+  Ctor->addFnAttr(Attribute::NoInline);
+  Ctor->addFnAttr(Attribute::NoUnwind);
+
+  IRBuilder<> B(&Ctor->getEntryBlock());
+  for (auto &[Orig, Obf] : NameMap) {
+    // Create private string globals for original and obfuscated names
+    auto *OrigStr = B.CreateGlobalString(Orig, "kagura.remap.orig");
+    auto *ObfStr  = B.CreateGlobalString(Obf,  "kagura.remap.obf");
+    B.CreateCall(RemapFTy, RemapFn.getCallee(), {OrigStr, ObfStr});
+  }
+  B.CreateRetVoid();
+
+  appendKaguraCtor(M, Ctor, CtorPriority::ObjCRemap);
+}
+
+PreservedAnalyses ObjCObfuscationPass::run(Module &M,
+                                            ModuleAnalysisManager &) {
+  // 4.1.7: Skip Android and Linux to avoid false-positive matches on globals
+  // with similar section names in non-Apple toolchains.
+  if (!mayTargetApple(M))
+    return PreservedAnalyses::all();
+
+  auto Targets = collectNameGlobals(M);
   if (Targets.empty())
     return PreservedAnalyses::all();
 
-  auto *Int8Ty = Type::getInt8Ty(Ctx);
+  auto RNG = getModulePRNG(M, "ObjCObfuscation");
+  NameMapping NameMap;
+  for (auto *GV : Targets)
+    obfuscateNameGlobal(M, GV, NameMap, RNG);
 
-  for (auto *GV : Targets) {
-    auto *CDA = cast<ConstantDataArray>(GV->getInitializer());
-    std::string Original = CDA->getAsString().str();
-    // Strip null terminator for processing
-    if (!Original.empty() && Original.back() == '\0')
-      Original.pop_back();
-
-    std::string Obfuscated;
-    auto It = NameMap.find(Original);
-    if (It != NameMap.end()) {
-      Obfuscated = It->second;
-    } else {
-      Obfuscated = scrambleName(Original, RNG);
-      NameMap[Original] = Obfuscated;
-    }
-
-    // Build new ConstantDataArray with null terminator
-    std::string ObfuscatedZ = Obfuscated + '\0';
-    auto *NewConst = ConstantDataArray::getString(Ctx, ObfuscatedZ,
-                                                   /*AddNull=*/false);
-    auto *NewTy    = ArrayType::get(Int8Ty, ObfuscatedZ.size());
-
-    // Replace the global's initializer with the obfuscated string
-    // (same type size assumed; if different, create a new GV)
-    if (NewConst->getType() == GV->getInitializer()->getType()) {
-      GV->setInitializer(NewConst);
-    } else {
-      auto *NewGV = new GlobalVariable(
-          M, NewTy, GV->isConstant(), GV->getLinkage(), NewConst,
-          GV->getName(), GV, GV->getThreadLocalMode(),
-          GV->getAddressSpace(), GV->isExternallyInitialized());
-      NewGV->setSection(GV->getSection());
-      NewGV->setAlignment(GV->getAlign());
-      GV->replaceAllUsesWith(NewGV);
-      GV->eraseFromParent();
-    }
-  }
-
-  // Store the mapping table as a module-level global for the runtime
-  // Format: null-terminated pairs: original\0obfuscated\0 ... \0
-  if (!NameMap.empty()) {
-    std::string MapData;
-    for (auto &[Orig, Obf] : NameMap) {
-      MapData += Orig;
-      MapData += '\0';
-      MapData += Obf;
-      MapData += '\0';
-    }
-    MapData += '\0'; // double null = end of table
-
-    auto *MapConst = ConstantDataArray::getString(Ctx, MapData, false);
-    new GlobalVariable(M, MapConst->getType(), true,
-                       GlobalValue::PrivateLinkage, MapConst,
-                       "kagura_objc_name_map");
-
-    // 4.2.3: Emit a module constructor that registers all name remappings
-    // with the runtime so NSClassFromString / NSProtocolFromString and KVO
-    // key-path lookups continue to work with obfuscated names.
-    //
-    // The constructor calls:
-    //   void kagura_objc_register_remap(const char *original,
-    //                                    const char *obfuscated);
-    // for each pair in the mapping table.
-    auto *VoidTy = Type::getVoidTy(Ctx);
-    auto *I8PtrTy = PointerType::getUnqual(Ctx);
-    auto *RemapFTy = FunctionType::get(VoidTy, {I8PtrTy, I8PtrTy}, false);
-    FunctionCallee RemapFn =
-        M.getOrInsertFunction("kagura_objc_register_remap", RemapFTy);
-
-    auto *Ctor = createCtorFunction(M, "kagura_objc_remap_ctor");
-    Ctor->addFnAttr(Attribute::NoInline);
-    Ctor->addFnAttr(Attribute::NoUnwind);
-
-    auto *Entry = &Ctor->getEntryBlock();
-    IRBuilder<> B(Entry);
-
-    for (auto &[Orig, Obf] : NameMap) {
-      // Create private string globals for original and obfuscated names
-      auto *OrigStr = B.CreateGlobalString(Orig, "kagura.remap.orig");
-      auto *ObfStr  = B.CreateGlobalString(Obf,  "kagura.remap.obf");
-      B.CreateCall(RemapFTy, RemapFn.getCallee(), {OrigStr, ObfStr});
-    }
-    B.CreateRetVoid();
-
-    appendKaguraCtor(M, Ctor, CtorPriority::ObjCRemap);
-  }
-
+  emitNameMap(M, NameMap);
+  emitRemapConstructor(M, NameMap);
   return PreservedAnalyses::none();
 }
 

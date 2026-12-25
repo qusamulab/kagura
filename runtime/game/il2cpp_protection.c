@@ -1,4 +1,4 @@
-/*===-- runtime/il2cpp_protection.c - Unity IL2CPP runtime protection ------===
+/*===-- runtime/game/il2cpp_protection.c - Unity IL2CPP runtime protection --===
  *
  * Provides integrity and anti-hook protection for Unity IL2CPP binaries
  * (libil2cpp.so on Android, GameAssembly.dylib on iOS/macOS).
@@ -20,13 +20,12 @@
  * Compilation
  * -----------
  *   clang -std=c11 -Wall -Wextra -o il2cpp_protection.o \
- *         -c runtime/il2cpp_protection.c
+ *         -c runtime/game/il2cpp_protection.c
  *
  *===----------------------------------------------------------------------===*/
 
 #include "../internal.h"
 
-#include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -41,25 +40,8 @@
  * Internal helpers
  * ---------------------------------------------------------------------- */
 
-/* FNV-1a-32 shared via core/hash.c — the constants used to be redeclared
- * here and in four other files. */
+/* FNV-1a-32 shared via core/hash.c. */
 #define il2cpp_fnv1a32(data, len) kagura_fnv1a32_buf((data), (len))
-
-/*
- * 64-bit left rotate that is defined for a zero rotate count.
- *
- * The obvious spelling, `(v << s) | (v >> (64 - s))`, is undefined behaviour
- * when s == 0: the right operand becomes 64, and C11 6.5.7p3 makes a shift by
- * the operand's width undefined.  That is not a theoretical concern here - the
- * caller derives s from `count & 0x3F`, and a method table whose entry count is
- * a multiple of 64 is the common case, so s == 0 happens routinely.  Whatever
- * the compiler decides to emit for the undefined shift changes the key, and
- * because the table protection is a self-inverse XOR the mismatch silently
- * corrupts a live function-pointer table on the way back out.
- */
-static inline uint64_t rotl64(uint64_t v, unsigned s) {
-    return (v << s) | (v >> ((64u - s) & 63u));
-}
 
 /*
  * IL2CPP global-metadata.dat magic bytes (little-endian u32 = 0xFAB11BAF).
@@ -185,7 +167,7 @@ int kagura_il2cpp_check_metadata_integrity(void) {
 /**
  * kagura_il2cpp_check_symbol_redirect
  *
- * Uses dladdr(3) to verify that the critical IL2CPP runtime symbols resolve
+ * Uses kagura_engine_symbols_redirected() to verify that the critical IL2CPP runtime symbols resolve
  * to addresses that lie within the same shared library image that originally
  * exported them.  A redirect (different dli_fname for two symbols that should
  * share the same image) indicates an inline-hook or import-table redirect
@@ -197,83 +179,28 @@ int kagura_il2cpp_check_metadata_integrity(void) {
  *   il2cpp_object_new        — object allocator; hooked by memory monitors.
  *   il2cpp_method_get_name   — reflection helper; hooked by method patchers.
  *
- * Returns 0 if all symbols resolve to the same image (clean), 1 if any
- * symbol appears redirected or is unresolvable.
+ * Returns 0 if all symbols found resolve to the same image (clean), 1 if any
+ * of them appears redirected.
  */
 int kagura_il2cpp_check_symbol_redirect(void) {
-    static const char *SymbolNames[] = {
+    static const char *const SymbolNames[] = {
         "il2cpp_init",
         "il2cpp_object_new",
         "il2cpp_method_get_name",
         NULL
     };
-
-    /* Resolve all symbols and collect their image paths. */
-    const char *reference_image = NULL;
-
-    for (int i = 0; SymbolNames[i] != NULL; ++i) {
-        void *sym = dlsym(RTLD_DEFAULT, SymbolNames[i]);
-        if (!sym) {
-            /*
-             * Symbol not found — either this is not an IL2CPP binary or the
-             * library has not been loaded yet.  Treat as clean to avoid false
-             * positives on non-Unity targets.
-             */
-            continue;
-        }
-
-        Dl_info info;
-        if (!dladdr(sym, &info) || !info.dli_fname) {
-            /* dladdr failed — this is suspicious. */
-            return 1;
-        }
-
-        if (!reference_image) {
-            reference_image = info.dli_fname;
-        } else if (strcmp(reference_image, info.dli_fname) != 0) {
-            /*
-             * Two IL2CPP symbols resolve to different images.  One of them has
-             * been redirected to an injected library.
-             */
-            return 1;
-        }
-
-        /*
-         * Extra check: scan the resolved image name for known hook framework
-         * strings.  A legitimate IL2CPP image should be named "libil2cpp.so"
-         * (Android) or "GameAssembly.dylib" (iOS/macOS).
-         */
-        static const char *SuspiciousNames[] = {
-            "BepInEx",
-            "MelonLoader",
-            "frida",
-            "dobby",
-            "substrate",
-            "xposed",
-            NULL
-        };
-        for (int j = 0; SuspiciousNames[j] != NULL; ++j) {
-            if (strstr(info.dli_fname, SuspiciousNames[j]))
-                return 1;
-        }
-
-        /*
-         * Verify that the resolved symbol address is actually within the
-         * bounds of the image by checking dli_fbase.  If dli_saddr differs
-         * from sym by more than a reasonable trampoline size (32 bytes) on
-         * ARM64 or x86-64, assume an inline hook is present.
-         */
-        if (info.dli_saddr) {
-            uintptr_t sym_addr  = (uintptr_t)sym;
-            uintptr_t saddr     = (uintptr_t)info.dli_saddr;
-            uintptr_t delta     = (sym_addr > saddr) ? (sym_addr - saddr)
-                                                     : (saddr - sym_addr);
-            if (delta > 32u)
-                return 1;
-        }
-    }
-
-    return 0;
+    /* A legitimate IL2CPP image is named "libil2cpp.so" (Android) or
+     * "GameAssembly.dylib" (iOS/macOS). */
+    static const char *const HookImages[] = {
+        "BepInEx",
+        "MelonLoader",
+        "frida",
+        "dobby",
+        "substrate",
+        "xposed",
+        NULL
+    };
+    return kagura_engine_symbols_redirected(SymbolNames, HookImages);
 }
 
 /* =========================================================================
@@ -307,29 +234,10 @@ int kagura_il2cpp_check_symbol_redirect(void) {
  * @count:        Number of pointer-sized entries in the table.
  */
 void kagura_il2cpp_protect_method_table(void *method_table, size_t count) {
-    if (!method_table || count == 0)
-        return;
-
-    uintptr_t *table = (uintptr_t *)method_table;
-    uint64_t   key   = (uint64_t)(KAGURA_METHOD_TABLE_SEED) ^
-                       (uint64_t)(uintptr_t)method_table;
-
-    /*
-     * Rotate key by the lower 6 bits of the count to further diversify keys
-     * across tables of different sizes that happen to share the same address
-     * (e.g., after dlclose/dlopen recycling).
-     */
-    unsigned shift = (unsigned)(count & 0x3Fu);
-    key = rotl64(key, shift);
-
-    for (size_t i = 0; i < count; ++i) {
-        /*
-         * Mix index into the key so that adjacent entries are encoded with
-         * different values, preventing pattern-based recovery of the table.
-         */
-        uint64_t entry_key = key ^ (uint64_t)(i * UINT64_C(0x9E3779B97F4A7C15));
-        table[i] ^= (uintptr_t)entry_key;
-    }
+    uint64_t key = (uint64_t)(KAGURA_METHOD_TABLE_SEED) ^
+                   (uint64_t)(uintptr_t)method_table;
+    kagura_engine_xor_table(method_table, count, key,
+                            UINT64_C(0x9E3779B97F4A7C15));
 }
 
 /* =========================================================================
@@ -432,18 +340,5 @@ static const char *const kUnityCheatTools[] = {
  * Returns 1 if one is found, 0 otherwise.
  */
 int kagura_il2cpp_anti_memory_scan(void) {
-    /* Shared injection frameworks: dyld on Apple, dl_iterate_phdr plus
-     * /proc/self/maps on Linux/Android, module list on Windows.  This
-     * replaces the separate maps scan and the two hand-rolled dyld walks
-     * (one of which just called kagura_check_substrate_dylib). */
-    if (kagura_image_list_contains(kagura_suspicious_image_patterns()))
-        return 1;
-
-    /* Unity-specific tooling. */
-    if (kagura_image_list_contains(kUnityCheatTools))
-        return 1;
-    if (kagura_maps_contain(kUnityCheatTools))
-        return 1;
-
-    return 0;
+    return kagura_engine_tools_loaded(kUnityCheatTools);
 }

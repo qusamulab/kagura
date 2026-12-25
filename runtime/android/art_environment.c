@@ -1,4 +1,4 @@
-/*===-- runtime/art_environment.c - ART/JIT environment checks ------------===
+/*===-- runtime/android/art_environment.c - ART/JIT environment checks ----===
  *
  * Detect ART/JIT environment indicators on Android that may signal
  *         a dynamic analysis or instrumentation environment.

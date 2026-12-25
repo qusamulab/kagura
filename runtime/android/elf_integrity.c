@@ -1,4 +1,4 @@
-/*===-- runtime/elf_integrity.c - ELF structure tampering detection --------===
+/*===-- runtime/android/elf_integrity.c - ELF structure tampering detection -===
  *
  * Detects runtime ELF structure tampering on Android and Linux.
  * Memory page permission check — detects W+X mapped pages.

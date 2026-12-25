@@ -1,4 +1,4 @@
-/*===-- runtime/crash_symbolication.c - Crash symbolication support -------===
+/*===-- runtime/core/crash_symbolication.c - Crash symbolication support --===
  *
  * Crash symbolication support (dSYM / tombstone).
  *

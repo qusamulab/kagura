@@ -47,10 +47,12 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "StringPassSupport.h"
 #include "kagura/Options.h"
 #include "kagura/Passes/Data.h"
 #include "kagura/Utils.h"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
@@ -94,34 +96,29 @@ static bool isWideStringGlobal(const GlobalVariable &GV) {
   return HasNonNull;
 }
 
+/// Returns true if GV is byte-string storage of the kind the Swift and Kotlin
+/// compilers emit: a private/internal constant [N x i8] that kagura did not
+/// generate. The name decides which language it belongs to.
+static bool isRuntimeStringStorage(const GlobalVariable &GV) {
+  if (!GV.isConstant() || !GV.hasInitializer() || !GV.hasLocalLinkage())
+    return false;
+  if (GV.getName().starts_with("kagura_") || GV.getName().starts_with("llvm."))
+    return false;
+  auto *CDA = dyn_cast<ConstantDataArray>(GV.getInitializer());
+  return CDA && CDA->isString() && CDA->getAsString().size() >= 2;
+}
+
 /// Returns true if GV looks like a Swift string literal constant emitted by
 /// swiftc.  Swift mangles globals with a "$s" prefix; string storage globals
 /// additionally carry ".str" or "Ss" (Swift.String) in their name.  We accept
 /// any private/internal [N x i8] global whose name starts with "$s" to catch
 /// the full range of Swift-generated string constants.
 static bool isSwiftStringGlobal(const GlobalVariable &GV) {
-  if (!GV.isConstant() || !GV.hasInitializer())
-    return false;
-  if (GV.getName().starts_with("kagura_") || GV.getName().starts_with("llvm."))
-    return false;
-  // Must be a byte array with printable content.
-  auto *CDA = dyn_cast<ConstantDataArray>(GV.getInitializer());
-  if (!CDA || !CDA->isString())
-    return false;
-  if (CDA->getAsString().size() < 2)
-    return false;
-  // Linkage guard: Swift string literals are always private or internal.
-  if (GV.getLinkage() != GlobalValue::PrivateLinkage &&
-      GV.getLinkage() != GlobalValue::InternalLinkage)
+  if (!isRuntimeStringStorage(GV))
     return false;
   StringRef N = GV.getName();
-  // Swift mangled names start with "$s".
-  if (N.starts_with("$s"))
-    return true;
   // swiftc also emits un-mangled ".str" helper globals in some IR modes.
-  if (N.contains(".str") && N.starts_with("_"))
-    return true;
-  return false;
+  return N.starts_with("$s") || (N.contains(".str") && N.starts_with("_"));
 }
 
 /// Returns true if GV looks like a Kotlin Native string constant.
@@ -132,24 +129,11 @@ static bool isSwiftStringGlobal(const GlobalVariable &GV) {
 ///   - name contains "_kotlin_" (Kotlin stdlib symbol)
 ///   - Itanium-mangled names containing "kotlin" namespace (N6kotlin)
 static bool isKotlinStringGlobal(const GlobalVariable &GV) {
-  if (!GV.isConstant() || !GV.hasInitializer())
-    return false;
-  if (GV.getName().starts_with("kagura_") || GV.getName().starts_with("llvm."))
-    return false;
-  auto *CDA = dyn_cast<ConstantDataArray>(GV.getInitializer());
-  if (!CDA || !CDA->isString())
-    return false;
-  if (CDA->getAsString().size() < 2)
-    return false;
-  if (GV.getLinkage() != GlobalValue::PrivateLinkage &&
-      GV.getLinkage() != GlobalValue::InternalLinkage)
+  if (!isRuntimeStringStorage(GV))
     return false;
   StringRef N = GV.getName();
-  if (N.starts_with("kfun:") || N.starts_with(".kotlin"))
-    return true;
-  if (N.contains("_kotlin_") || N.contains("N6kotlin"))
-    return true;
-  return false;
+  return N.starts_with("kfun:") || N.starts_with(".kotlin") ||
+         N.contains("_kotlin_") || N.contains("N6kotlin");
 }
 
 /// Returns true if GV is a CFString struct (Apple __cfstring section).
@@ -160,69 +144,43 @@ static bool isCFStringGlobal(const GlobalVariable &GV) {
   return Sec.contains("__cfstring") || Sec.contains("cfstring");
 }
 
-/// Extract the backing char array pointer from a CFString struct global.
+/// Extract the backing byte string from a CFString struct global.
 /// Returns nullptr if the layout is not recognised.
-static GlobalVariable *extractCFStringChars(GlobalVariable *CFGV) {
-  auto *CS = dyn_cast<ConstantStruct>(CFGV->getInitializer());
+static GlobalVariable *extractCFStringChars(const GlobalVariable &CFGV) {
+  auto *CS = CFGV.hasInitializer()
+                 ? dyn_cast<ConstantStruct>(CFGV.getInitializer())
+                 : nullptr;
   if (!CS || CS->getNumOperands() < 3)
     return nullptr;
   // Field 2 is the chars pointer.
-  auto *CharOp = CS->getOperand(2)->stripPointerCasts();
-  return dyn_cast<GlobalVariable>(CharOp);
+  auto *Chars = dyn_cast<GlobalVariable>(CS->getOperand(2)->stripPointerCasts());
+  if (!Chars || !Chars->hasInitializer())
+    return nullptr;
+  auto *CDA = dyn_cast<ConstantDataArray>(Chars->getInitializer());
+  return CDA && CDA->isString() ? Chars : nullptr;
 }
 
 // ---------------------------------------------------------------------------
 // Wide-string XOR encryption
 // ---------------------------------------------------------------------------
 
-/// Length of the per-string XOR key. The decrypt stubs index the key modulo
-/// this, so it must match on both sides.
-static constexpr unsigned kXorKeyLen = 8;
-
-/// Draw a fresh XOR key. One PRNG word covers all 8 bytes; keeping this in one
-/// place matters because the draw order determines every key in the module.
-static void makeXorKey(PRNG &RNG, uint8_t Key[kXorKeyLen]) {
-  uint64_t Rand = RNG.next();
-  for (unsigned I = 0; I < kXorKeyLen; ++I)
-    Key[I] = static_cast<uint8_t>((Rand >> (I * 8)) & 0xFF);
-}
-
-/// Encrypt a wide-character array in-place: XOR the low byte of each element.
-/// Returns the encrypted element values.
-static std::vector<uint64_t> encryptWideString(const ConstantDataArray *CDA,
-                                                const uint8_t Key[kXorKeyLen]) {
-  unsigned N = CDA->getNumElements();
-  std::vector<uint64_t> Enc(N);
-  for (unsigned I = 0; I < N; ++I) {
-    uint64_t Elem = CDA->getElementAsInteger(I);
-    // XOR the low byte only so the encryption is unambiguous for both i16/i32.
-    Enc[I] = Elem ^ static_cast<uint64_t>(Key[I % kXorKeyLen]);
-  }
-  return Enc;
-}
-
 /// Build a decryption function for a wide-string global.
 /// void kagura_wdecrypt_<suffix>(void):
 ///   for i in [0, N): EncGV[i] ^= Key[i%8]
 static Function *buildWideDecryptStub(Module &M, GlobalVariable *EncGV,
                                        unsigned N, unsigned ElemBits,
-                                       const uint8_t Key[8], StringRef Suffix) {
+                                       const XorStringKey &Key,
+                                       StringRef Suffix) {
   LLVMContext &Ctx = M.getContext();
   auto *VoidTy  = Type::getVoidTy(Ctx);
   auto *Int64Ty = Type::getInt64Ty(Ctx);
   auto *ElemTy  = Type::getIntNTy(Ctx, ElemBits);
   auto *ArrTy   = cast<ArrayType>(EncGV->getValueType());
 
-  // Store key as private global
-  auto *Int8Ty = Type::getInt8Ty(Ctx);
-  std::vector<Constant *> KeyBytes;
-  for (unsigned I = 0; I < 8; ++I)
-    KeyBytes.push_back(ConstantInt::get(Int8Ty, Key[I]));
-  auto *KeyArrTy = ArrayType::get(Int8Ty, 8);
-  auto *KeyConst = ConstantArray::get(KeyArrTy, KeyBytes);
-  auto *KeyGV    = new GlobalVariable(M, KeyArrTy, true,
-                                      GlobalValue::PrivateLinkage, KeyConst,
-                                      "kagura_wkey_" + Suffix);
+  auto *Int8Ty   = Type::getInt8Ty(Ctx);
+  auto *KeyGV    = createPrivateByteGlobal(M, Key.bytes(),
+                                           ("kagura_wkey_" + Suffix).str());
+  auto *KeyArrTy = KeyGV->getValueType();
 
   auto *FTy = FunctionType::get(VoidTy, false);
   auto *F   = Function::Create(FTy, Function::InternalLinkage,
@@ -246,7 +204,8 @@ static Function *buildWideDecryptStub(Module &M, GlobalVariable *EncGV,
   B.CreateCondBr(InRange, Body, Exit);
 
   B.SetInsertPoint(Body);
-  auto *KIdx  = B.CreateURem(Idx, ConstantInt::get(Int64Ty, 8), "kidx");
+  auto *KIdx  = B.CreateURem(
+      Idx, ConstantInt::get(Int64Ty, XorStringKey::Length), "kidx");
   auto *KPtr  = B.CreateInBoundsGEP(KeyArrTy, KeyGV,
                                     {ConstantInt::get(Int64Ty, 0), KIdx});
   auto *KByte = B.CreateLoad(Int8Ty, KPtr, "kb");
@@ -270,92 +229,100 @@ static Function *buildWideDecryptStub(Module &M, GlobalVariable *EncGV,
   return F;
 }
 
+/// Encrypt a wide-character array in place, XORing the low byte of each
+/// element so the encryption is unambiguous for both i16 and i32, and arrange
+/// for it to be decrypted at startup or on first use. Returns false, with the
+/// module untouched, when GV cannot be protected.
+static bool encryptWideGlobal(Module &M, GlobalVariable *GV, PRNG &RNG) {
+  if (!stringUsersAllowProtection(*GV, "wstr"))
+    return false;
+  if (opt::StringAggressive ? !canProtectStringAtStartup(*GV)
+                            : !hasOnlyGuardableUses(GV))
+    return false;
+
+  auto *CDA    = cast<ConstantDataArray>(GV->getInitializer());
+  auto *ArrTy  = CDA->getType();
+  auto *ElemTy = ArrTy->getElementType();
+  unsigned N   = CDA->getNumElements();
+
+  const XorStringKey Key(RNG);
+  std::vector<Constant *> EncElems;
+  EncElems.reserve(N);
+  for (unsigned I = 0; I < N; ++I)
+    EncElems.push_back(ConstantInt::get(
+        ElemTy, CDA->getElementAsInteger(I) ^ uint64_t(Key.byteFor(I))));
+
+  std::string Suffix = std::to_string(RNG.next32());
+
+  // GV must be mutable (not isConstant) for in-place runtime decryption.
+  GV->setConstant(false);
+  GV->setInitializer(ConstantArray::get(ArrTy, EncElems));
+
+  // 4.2.4: per-string flag
+  GlobalVariable *FlagGV =
+      opt::StringAggressive ? nullptr
+                            : createLazyFlag(M, "kagura_wflag_" + Suffix);
+  Function *Stub = buildWideDecryptStub(
+      M, GV, N, ElemTy->getIntegerBitWidth(), Key, Suffix);
+  if (FlagGV)
+    emitStringGuards(GV, FlagGV, Stub, "wlazy");
+  else
+    appendKaguraCtor(M, Stub, CtorPriority::RuntimeString);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// CFString / Swift / Kotlin byte strings
+// ---------------------------------------------------------------------------
+
 /// XOR-encrypt a narrow (i8) string global in place and return its decrypt
-/// stub, or nullptr if the initializer is not a byte array.
-///
-/// The CFString, Swift and Kotlin paths below were three byte-for-byte copies
-/// of this, differing only in how they recognise a global and how the stub gets
-/// named. StubPrefix supplies the latter; the caller's predicate the former.
+/// stub. StubPrefix only affects how the stub is named.
 static Function *encryptNarrowStringInPlace(Module &M, GlobalVariable &GV,
                                             PRNG &RNG, StringRef StubPrefix) {
-  auto *CDA = dyn_cast<ConstantDataArray>(GV.getInitializer());
-  if (!CDA)
-    return nullptr;
+  StringRef Raw = cast<ConstantDataArray>(GV.getInitializer())->getAsString();
+  unsigned Len  = Raw.size();
 
-  StringRef Raw = CDA->getAsString();
-  uint64_t Len  = Raw.size();
-
-  uint8_t Key[kXorKeyLen];
-  makeXorKey(RNG, Key);
-
-  auto *Int8Ty = Type::getInt8Ty(M.getContext());
-  std::vector<Constant *> EncBytes;
-  EncBytes.reserve(Len);
-  for (uint64_t I = 0; I < Len; ++I)
-    EncBytes.push_back(ConstantInt::get(
-        Int8Ty, static_cast<uint8_t>(Raw[I]) ^ Key[I % kXorKeyLen]));
+  const XorStringKey Key(RNG);
 
   // Must become mutable: the stub decrypts the bytes where they lie.
   GV.setConstant(false);
-  GV.setInitializer(ConstantArray::get(ArrayType::get(Int8Ty, Len), EncBytes));
+  GV.setInitializer(buildByteArrayConstant(M.getContext(), Key.encrypt(Raw)));
 
   std::string Suffix = StubPrefix.str() + std::to_string(RNG.next32());
-  return buildWideDecryptStub(M, &GV, static_cast<unsigned>(Len),
-                              /*ElemBits=*/8, Key, Suffix);
+  return buildWideDecryptStub(M, &GV, Len, /*ElemBits=*/8, Key, Suffix);
 }
 
-// ---------------------------------------------------------------------------
-// CFString constructor injection
-// ---------------------------------------------------------------------------
-
-/// Build a module constructor that decrypts all CFString backing buffers.
-/// Priority 0 so it runs before user constructors and before ObjC runtime.
-static void buildCFStringDecryptCtor(
-    Module &M,
-    const SmallVector<std::pair<GlobalVariable *, Function *>, 8> &CFDecryptors) {
-  if (CFDecryptors.empty())
-    return;
-
-  LLVMContext &Ctx = M.getContext();
-  auto *Ctor = createCtorFunction(M, "kagura_cfstr_decrypt_ctor");
-  Ctor->addFnAttr(Attribute::NoInline);
-  Ctor->addFnAttr(Attribute::NoUnwind);
-
-  auto *Entry = &Ctor->getEntryBlock();
-  IRBuilder<> B(Entry);
-  for (auto &[GV, DecFn] : CFDecryptors)
-    B.CreateCall(DecFn);
-  B.CreateRetVoid();
-
-  appendKaguraCtor(M, Ctor, CtorPriority::RuntimeString);
-}
-
-// ---------------------------------------------------------------------------
-// Swift / Kotlin string constructor injection
-// ---------------------------------------------------------------------------
-
-/// Build a single module constructor that calls all Swift or Kotlin string
-/// decrypt stubs in order.  Priority controls ordering relative to runtimes:
-///   Swift:  -1  (before Swift runtime init)
-///   Kotlin:  0  (same priority as CFString; before Kotlin runtime)
-static void buildRuntimeStringDecryptCtor(
-    Module &M,
-    const SmallVector<Function *, 8> &Stubs,
-    StringRef CtorName,
-    CtorPriority Priority) {
+/// Encrypt every byte string owned by one language runtime, and decrypt them
+/// all from a single module constructor so the runtime's internal string
+/// tables never need patching.
+///
+/// Select maps a module global to the byte string to encrypt, or nullptr.
+/// Priority orders the constructor relative to the runtime it serves.
+/// Returns whether anything was encrypted.
+static bool
+encryptRuntimeStrings(Module &M, PRNG &RNG,
+                      function_ref<GlobalVariable *(GlobalVariable &)> Select,
+                      StringRef StubPrefix, StringRef CtorName,
+                      CtorPriority Priority) {
+  SmallVector<Function *, 8> Stubs;
+  for (auto &GV : M.globals()) {
+    GlobalVariable *Str = Select(GV);
+    if (Str && stringUsersAllowProtection(*Str, "wstr"))
+      Stubs.push_back(encryptNarrowStringInPlace(M, *Str, RNG, StubPrefix));
+  }
   if (Stubs.empty())
-    return;
+    return false;
+
   auto *Ctor = createCtorFunction(M, CtorName);
   Ctor->addFnAttr(Attribute::NoInline);
   Ctor->addFnAttr(Attribute::NoUnwind);
-
-  auto *Entry = &Ctor->getEntryBlock();
-  IRBuilder<> B(Entry);
+  IRBuilder<> B(&Ctor->getEntryBlock());
   for (auto *Stub : Stubs)
     B.CreateCall(Stub);
   B.CreateRetVoid();
 
   appendKaguraCtor(M, Ctor, Priority);
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -372,137 +339,40 @@ PreservedAnalyses WideStringEncryptionPass::run(Module &M,
   auto RNG = getModulePRNG(M, "WideStringEncryption");
   bool Changed = false;
 
-  // ---- Wide strings (i16 / i32 ConstantDataArray) -------------------------
-
+  // Wide strings (i16 / i32 ConstantDataArray). Snapshot them first: each
+  // rewrite adds globals of its own.
   SmallVector<GlobalVariable *, 32> WideTargets;
   for (auto &GV : M.globals())
     if (isWideStringGlobal(GV))
       WideTargets.push_back(&GV);
+  for (auto *GV : WideTargets)
+    Changed |= encryptWideGlobal(M, GV, RNG);
 
-  auto *Int8Ty = Type::getInt8Ty(M.getContext());
+  // CFString backing buffers (Apple __cfstring section), before user
+  // constructors and the ObjC runtime.
+  Changed |= encryptRuntimeStrings(
+      M, RNG,
+      [](GlobalVariable &GV) {
+        return isCFStringGlobal(GV) ? extractCFStringChars(GV) : nullptr;
+      },
+      "cf_", "kagura_cfstr_decrypt_ctor", CtorPriority::RuntimeString);
 
-  for (auto *GV : WideTargets) {
-    if (!stringUsersAllowProtection(*GV, "wstr"))
-      continue;
-    if (opt::StringAggressive ? !canProtectStringAtStartup(*GV)
-                              : !hasOnlyGuardableUses(GV))
-      continue;
-    auto *CDA = cast<ConstantDataArray>(GV->getInitializer());
-    unsigned N       = CDA->getNumElements();
-    unsigned ElemBits = CDA->getType()->getElementType()->getIntegerBitWidth();
+  // Swift string constants, before Swift runtime initialisation.
+  Changed |= encryptRuntimeStrings(
+      M, RNG,
+      [](GlobalVariable &GV) {
+        return isSwiftStringGlobal(GV) ? &GV : nullptr;
+      },
+      "swift_", "kagura_swift_string_decrypt_ctor", CtorPriority::SwiftString);
 
-    uint8_t Key[kXorKeyLen];
-    makeXorKey(RNG, Key);
-
-    auto EncVals = encryptWideString(CDA, Key);
-
-    // Rebuild the initializer with encrypted values.
-    auto *ElemTy = Type::getIntNTy(M.getContext(), ElemBits);
-    auto *ArrTy  = ArrayType::get(ElemTy, N);
-    std::vector<Constant *> EncElems;
-    EncElems.reserve(N);
-    for (uint64_t V : EncVals)
-      EncElems.push_back(ConstantInt::get(ElemTy, V));
-    auto *EncConst = ConstantArray::get(ArrTy, EncElems);
-
-    std::string Suffix = std::to_string(RNG.next32());
-
-    // Replace GV's initializer with the encrypted version.
-    // GV must be mutable (not isConstant) for in-place runtime decryption.
-    GV->setConstant(false);
-    GV->setInitializer(EncConst);
-
-    // 4.2.4: per-string flag
-    GlobalVariable *FlagGV = nullptr;
-    if (!opt::StringAggressive) {
-      FlagGV = new GlobalVariable(M, Int8Ty, /*isConstant=*/false,
-                                  GlobalValue::PrivateLinkage,
-                                  ConstantInt::get(Int8Ty, 0),
-                                  "kagura_wflag_" + Suffix);
-      FlagGV->setAlignment(Align(1));
-    }
-
-    Function *Stub = buildWideDecryptStub(M, GV, N, ElemBits, Key, Suffix);
-    if (opt::StringAggressive) {
-      appendKaguraCtor(M, Stub, CtorPriority::RuntimeString);
-      Changed = true;
-      continue;
-    }
-
-    emitStringGuards(GV, FlagGV, Stub, "wlazy");
-
-    Changed = true;
-  }
-
-  // ---- CFString backing buffers (Apple __cfstring section) ----------------
-
-  SmallVector<std::pair<GlobalVariable *, Function *>, 8> CFDecryptors;
-
-  for (auto &GV : M.globals()) {
-    if (!isCFStringGlobal(GV))
-      continue;
-    GlobalVariable *CharGV = extractCFStringChars(&GV);
-    if (!CharGV)
-      continue;
-    if (!stringUsersAllowProtection(*CharGV, "wstr"))
-      continue;
-    auto *CDA = dyn_cast<ConstantDataArray>(CharGV->getInitializer());
-    if (!CDA || !CDA->isString())
-      continue;
-
-    Function *Stub = encryptNarrowStringInPlace(M, *CharGV, RNG, "cf_");
-    if (!Stub)
-      continue;
-    CFDecryptors.push_back({CharGV, Stub});
-
-    Changed = true;
-  }
-
-  buildCFStringDecryptCtor(M, CFDecryptors);
-
-  // ---- Swift string constants ([N x i8] private globals, "$s" prefix) ------
-
-  SmallVector<Function *, 8> SwiftStubs;
-
-  for (auto &GV : M.globals()) {
-    if (!isSwiftStringGlobal(GV))
-      continue;
-    if (!stringUsersAllowProtection(GV, "wstr"))
-      continue;
-    Function *Stub = encryptNarrowStringInPlace(
-        M, const_cast<GlobalVariable &>(GV), RNG, "swift_");
-    if (!Stub)
-      continue;
-    SwiftStubs.push_back(Stub);
-
-    Changed = true;
-  }
-
-  buildRuntimeStringDecryptCtor(M, SwiftStubs,
-                                 "kagura_swift_string_decrypt_ctor",
-                                 CtorPriority::SwiftString);
-
-  // ---- Kotlin Native string constants (private [N x i8], kotlin patterns) --
-
-  SmallVector<Function *, 8> KotlinStubs;
-
-  for (auto &GV : M.globals()) {
-    if (!isKotlinStringGlobal(GV))
-      continue;
-    if (!stringUsersAllowProtection(GV, "wstr"))
-      continue;
-    Function *Stub = encryptNarrowStringInPlace(
-        M, const_cast<GlobalVariable &>(GV), RNG, "kotlin_");
-    if (!Stub)
-      continue;
-    KotlinStubs.push_back(Stub);
-
-    Changed = true;
-  }
-
-  buildRuntimeStringDecryptCtor(M, KotlinStubs,
-                                 "kagura_kotlin_string_decrypt_ctor",
-                                 CtorPriority::RuntimeString);
+  // Kotlin Native string constants.
+  Changed |= encryptRuntimeStrings(
+      M, RNG,
+      [](GlobalVariable &GV) {
+        return isKotlinStringGlobal(GV) ? &GV : nullptr;
+      },
+      "kotlin_", "kagura_kotlin_string_decrypt_ctor",
+      CtorPriority::RuntimeString);
 
   return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }

@@ -25,7 +25,7 @@ bash build.sh build-debug -DCMAKE_BUILD_TYPE=Debug
 list. One row there generates the `cl::opt` enable flag and its extern
 declaration (`Options.cpp` / `Options.h`), the named-pass parsing callback, the
 `OptimizerLast` auto-pipeline entry (`Plugin.cpp`), the JSON policy key
-(`ConfigLoader.cpp`) and a link smoke test (`tests/cmake/LinkTests.cmake`). Do **not**
+(`PolicySchema.cpp`) and a link smoke test (`tests/cmake/LinkTests.cmake`). Do **not**
 hand-register a pass in any of those — they are all X-macro expansions of the
 `.def`.
 
@@ -128,6 +128,11 @@ by responsibility in `lib/Transforms/Support/` (policy, random, target, IR and
 string helpers). Extend the relevant file rather than adding unrelated helpers
 to a pass. CMake discovers support sources automatically and compiles them
 individually even with `KAGURA_UNITY_BUILD=ON`.
+
+Helpers used within a single category live in a private header in that
+category; see [Architecture](../architecture.md). Unity
+builds merge a category into one translation unit, so keep file-local names
+unique within it.
 
 ## Pull Requests
 

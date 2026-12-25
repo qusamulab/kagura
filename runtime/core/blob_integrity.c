@@ -1,4 +1,4 @@
-/*===-- runtime/blob_integrity.c - Checksum-guarded decryption ------------===
+/*===-- runtime/core/blob_integrity.c - Checksum-guarded decryption -------===
  *
  * Compute and verify FNV-1a-32 checksums over encrypted blobs before
  *         decryption to detect tampering with the binary at rest.

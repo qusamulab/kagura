@@ -1,7 +1,7 @@
 """Policy authoring and linting without LLVM or the MCP SDK.
 
 Passes, tuning types and profiles come from the generated C++ registry catalog.
-The remaining policy structure mirrors ConfigLoader.cpp; this is a stricter
+The remaining policy structure mirrors PolicyValidator.cpp; this is a stricter
 authoring check, not a promise that a target supports every requested pass.
 """
 

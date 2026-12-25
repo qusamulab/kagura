@@ -1,4 +1,4 @@
-/*===-- runtime/objc_name_remap.c - ObjC class/method name remap table ---===
+/*===-- runtime/ios/objc_name_remap.c - ObjC class/method name remap table --===
  *
  * ObjC class/method name obfuscation runtime support.
  *

@@ -1,4 +1,4 @@
-/*===-- runtime/seccomp_checks.c - seccomp/prctl environment checks -------===
+/*===-- runtime/android/seccomp_checks.c - seccomp/prctl environment checks -===
  *
  * Detect seccomp/prctl sandbox environment indicators that may signal
  *         a security research or analysis environment on Android/Linux.

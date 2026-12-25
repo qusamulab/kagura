@@ -1,4 +1,4 @@
-/*===-- runtime/split_apk.c - Split APK / AAB support --------------------===
+/*===-- runtime/android/split_apk.c - Split APK / AAB support ------------===
  *
  * Split APK and Android App Bundle (AAB) support.
  *

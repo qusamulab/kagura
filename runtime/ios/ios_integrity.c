@@ -1,4 +1,4 @@
-/*===-- runtime/ios_integrity.c - iOS code signing & ObjC swizzle detection ===
+/*===-- runtime/ios/ios_integrity.c - iOS code signing & ObjC swizzle detection ===
  *
  * iOS code signing status verification.
  * ObjC method swizzling detection.

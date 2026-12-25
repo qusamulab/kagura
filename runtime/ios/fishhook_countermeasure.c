@@ -1,4 +1,4 @@
-/*===-- runtime/fishhook_countermeasure.c - fishhook rebinding detection --===
+/*===-- runtime/ios/fishhook_countermeasure.c - fishhook rebinding detection -===
  *
  * Detect fishhook-style GOT rebinding on Apple platforms.
  *

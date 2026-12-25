@@ -76,6 +76,7 @@
 #endif
 
 #include <memory>
+#include <optional>
 
 using namespace llvm;
 
@@ -172,7 +173,143 @@ static std::string findPlugin(const char *Argv0, StringRef ExplicitPath) {
   return "";
 }
 
+// Load the plugin named by -load-kagura, or the auto-detected one. Reports the
+// problem and returns std::nullopt on failure.
+static std::optional<PassPlugin> loadPlugin(int argc, char **argv) {
+  std::string Path = findPlugin(argv[0], getExplicitPluginPath(argc, argv));
+  if (Path.empty()) {
+    WithColor::error() << "Could not find libKaguraObfuscator plugin.\n"
+                       << "Use -load-kagura=<path> to specify it explicitly.\n";
+    return std::nullopt;
+  }
+  auto PluginOrErr = PassPlugin::Load(Path);
+  if (!PluginOrErr) {
+    WithColor::error() << "Failed to load plugin " << Path << ": "
+                       << toString(PluginOrErr.takeError()) << '\n';
+    return std::nullopt;
+  }
+  return *PluginOrErr;
+}
+
 #endif // !KAGURA_STATIC_PLUGIN
+
+// ---- Driver steps -----------------------------------------------------------
+
+// Reject inconsistent command lines. In -kagura-config-check mode, also turn on
+// strict validation.
+static bool checkArguments() {
+  if (!ConfigCheck) {
+    if (!InputFilename.empty())
+      return true;
+    WithColor::error() << "An input .bc or .ll file is required.\n";
+    return false;
+  }
+
+  auto &Options = cl::getRegisteredOptions();
+  auto *ConfigFile =
+      static_cast<cl::opt<std::string> *>(Options.lookup("kagura-config"));
+  if (!InputFilename.empty() || ConfigFile->getValue().empty()) {
+    WithColor::error() << "Use -kagura-config-check -kagura-config=<policy.json> "
+                         "without input IR.\n";
+    return false;
+  }
+  *static_cast<cl::opt<bool> *>(Options.lookup("kagura-config-strict")) = true;
+  return true;
+}
+
+static OptimizationLevel getOptimizationLevel() {
+  switch (OptLevel) {
+  case '0': return OptimizationLevel::O0;
+  case '1': return OptimizationLevel::O1;
+  case '3': return OptimizationLevel::O3;
+  case 's': return OptimizationLevel::Os;
+  case 'z': return OptimizationLevel::Oz;
+  default:  return OptimizationLevel::O2;
+  }
+}
+
+// Create the target machine for M's triple. Reports the problem and returns
+// nullptr on failure.
+static std::unique_ptr<TargetMachine> createTargetMachineFor(const Module &M) {
+  InitializeAllTargetInfos();
+  InitializeAllTargets();
+  InitializeAllTargetMCs();
+  std::string TargetError;
+#if LLVM_VERSION_MAJOR >= 20
+  std::string TripleName = M.getTargetTriple().str();
+#else
+  std::string TripleName = M.getTargetTriple();
+#endif
+  const Target *T = TargetRegistry::lookupTarget(TripleName, TargetError);
+  if (!T) {
+    WithColor::error() << TargetError << '\n';
+    return nullptr;
+  }
+  // Subtargets read each function's target-cpu/target-features attributes.
+  // Keep module defaults generic: the first function may be specialized.
+  std::unique_ptr<TargetMachine> TM;
+#if LLVM_VERSION_MAJOR >= 21
+  TM.reset(T->createTargetMachine(Triple(TripleName), "", "", TargetOptions(),
+                                  std::nullopt));
+#else
+  TM.reset(T->createTargetMachine(TripleName, "", "", TargetOptions(),
+                                  std::nullopt));
+#endif
+  if (!TM)
+    WithColor::error() << "Cannot create target machine for " << TripleName << '\n';
+  return TM;
+}
+
+// Run the policy loader alone, which rejects an invalid policy by itself.
+static bool runConfigCheck(PassBuilder &PB, Module &M,
+                           ModuleAnalysisManager &MAM) {
+  ModulePassManager Checks;
+  if (auto E = PB.parsePassPipeline(Checks, "kagura-config")) {
+    WithColor::error() << toString(std::move(E)) << '\n';
+    return false;
+  }
+  Checks.run(M, MAM);
+  outs() << "Policy is valid.\n";
+  return true;
+}
+
+static void runPipeline(PassBuilder &PB, Module &M,
+                        ModuleAnalysisManager &MAM) {
+  // buildPerModuleDefaultPipeline asserts `Level != O0` — O0 has its own
+  // builder. Without this branch, `kagura-opt -O0` aborted, which took out the
+  // whole -kagura-o0-protect path (Plugin.cpp installs the O0 subset on the
+  // OptimizerLast extension point) from the tool documented as the supported
+  // Windows entry point, where -fpass-plugin is unavailable.
+  OptimizationLevel OL = getOptimizationLevel();
+  ModulePassManager MPM = (OL == OptimizationLevel::O0)
+                              ? PB.buildO0DefaultPipeline(OL)
+                              : PB.buildPerModuleDefaultPipeline(OL);
+
+  // Verify what we produced. This tool's entire job is rewriting IR; letting
+  // malformed output reach the backend turns a pass bug into a mystery
+  // crash in the assembler.
+  MPM.addPass(VerifierPass());
+
+  MPM.run(M, MAM);
+}
+
+static bool writeOutput(const Module &M) {
+  std::error_code EC;
+  ToolOutputFile Out(OutputFilename, EC,
+                     OutputTextual ? sys::fs::OF_Text : sys::fs::OF_None);
+  if (EC) {
+    WithColor::error() << EC.message() << '\n';
+    return false;
+  }
+
+  if (OutputTextual)
+    Out.os() << M;
+  else
+    WriteBitcodeToFile(M, Out.os());
+
+  Out.keep();
+  return true;
+}
 
 // ---- Main -------------------------------------------------------------------
 
@@ -187,19 +324,9 @@ int main(int argc, char **argv) {
   // Load the kagura plugin before parsing command-line options.  The plugin
   // owns the -kagura-* cl::opts, so parsing first would reject those flags as
   // unknown.
-  std::string Plugin = findPlugin(argv[0], getExplicitPluginPath(argc, argv));
-  if (Plugin.empty()) {
-    WithColor::error() << "Could not find libKaguraObfuscator plugin.\n"
-                       << "Use -load-kagura=<path> to specify it explicitly.\n";
+  std::optional<PassPlugin> Plugin = loadPlugin(argc, argv);
+  if (!Plugin)
     return 1;
-  }
-
-  auto PluginOrErr = PassPlugin::Load(Plugin);
-  if (!PluginOrErr) {
-    WithColor::error() << "Failed to load plugin " << Plugin << ": "
-                       << toString(PluginOrErr.takeError()) << '\n';
-    return 1;
-  }
 #endif
 
   cl::ParseCommandLineOptions(argc, argv,
@@ -211,41 +338,18 @@ int main(int argc, char **argv) {
                             "into this binary.\n";
 #endif
 
+  if (!checkArguments())
+    return 1;
+
   // Load the input module
   LLVMContext Ctx;
   SMDiagnostic Err;
-  if (ConfigCheck) {
-    if (!InputFilename.empty() ||
-        static_cast<cl::opt<std::string> *>(
-            cl::getRegisteredOptions().lookup("kagura-config"))->getValue().empty()) {
-      WithColor::error() << "Use -kagura-config-check -kagura-config=<policy.json> "
-                           "without input IR.\n";
-      return 1;
-    }
-    auto *Strict = cl::getRegisteredOptions().lookup("kagura-config-strict");
-    *static_cast<cl::opt<bool> *>(Strict) = true;
-  } else if (InputFilename.empty()) {
-    WithColor::error() << "An input .bc or .ll file is required.\n";
-    return 1;
-  }
   std::unique_ptr<Module> M = ConfigCheck
       ? std::make_unique<Module>("config-check", Ctx)
       : parseIRFile(InputFilename, Err, Ctx);
   if (!M) {
     Err.print(argv[0], errs());
     return 1;
-  }
-
-  // Build optimization level
-  OptimizationLevel OL = OptimizationLevel::O2;
-  switch (OptLevel) {
-  case '0': OL = OptimizationLevel::O0; break;
-  case '1': OL = OptimizationLevel::O1; break;
-  case '2': OL = OptimizationLevel::O2; break;
-  case '3': OL = OptimizationLevel::O3; break;
-  case 's': OL = OptimizationLevel::Os; break;
-  case 'z': OL = OptimizationLevel::Oz; break;
-  default:  OL = OptimizationLevel::O2; break;
   }
 
   LoopAnalysisManager     LAM;
@@ -265,39 +369,16 @@ int main(int argc, char **argv) {
   // target cost model (in particular SIMD profitability and legal widths).
   std::unique_ptr<TargetMachine> TM;
   if (!ConfigCheck && !M->getTargetTriple().empty()) {
-    InitializeAllTargetInfos();
-    InitializeAllTargets();
-    InitializeAllTargetMCs();
-    std::string TargetError;
-#if LLVM_VERSION_MAJOR >= 20
-    std::string TripleName = M->getTargetTriple().str();
-#else
-    std::string TripleName = M->getTargetTriple();
-#endif
-    const Target *T = TargetRegistry::lookupTarget(TripleName, TargetError);
-    if (!T) {
-      WithColor::error() << TargetError << '\n';
+    TM = createTargetMachineFor(*M);
+    if (!TM)
       return 1;
-    }
-    // Subtargets read each function's target-cpu/target-features attributes.
-    // Keep module defaults generic: the first function may be specialized.
-#if LLVM_VERSION_MAJOR >= 21
-    TM.reset(T->createTargetMachine(Triple(TripleName), "", "", TargetOptions(),
-                                    std::nullopt));
-#else
-    TM.reset(T->createTargetMachine(TripleName, "", "", TargetOptions(),
-                                    std::nullopt));
-#endif
-    if (!TM) {
-      WithColor::error() << "Cannot create target machine for " << TripleName << '\n';
-      return 1;
-    }
   }
+
   PassBuilder PB(TM.get(), PipelineTuningOptions(), std::nullopt, &PIC);
 #ifdef KAGURA_STATIC_PLUGIN
   KaguraInfo.RegisterPassBuilderCallbacks(PB);
 #else
-  PluginOrErr->registerPassBuilderCallbacks(PB);
+  Plugin->registerPassBuilderCallbacks(PB);
 #endif
 
   PB.registerModuleAnalyses(MAM);
@@ -306,51 +387,9 @@ int main(int argc, char **argv) {
   PB.registerLoopAnalyses(LAM);
   PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
 
-  if (ConfigCheck) {
-    ModulePassManager Checks;
-    if (auto E = PB.parsePassPipeline(Checks, "kagura-config")) {
-      WithColor::error() << toString(std::move(E)) << '\n';
-      return 1;
-    }
-    Checks.run(*M, MAM);
-    outs() << "Policy is valid.\n";
-    return 0;
-  }
+  if (ConfigCheck)
+    return runConfigCheck(PB, *M, MAM) ? 0 : 1;
 
-  // buildPerModuleDefaultPipeline asserts `Level != O0` — O0 has its own
-  // builder. Without this branch, `kagura-opt -O0` aborted, which took out the
-  // whole -kagura-o0-protect path (Plugin.cpp installs the O0 subset on the
-  // OptimizerLast extension point) from the tool documented as the supported
-  // Windows entry point, where -fpass-plugin is unavailable.
-  ModulePassManager MPM = (OL == OptimizationLevel::O0)
-                              ? PB.buildO0DefaultPipeline(OL)
-                              : PB.buildPerModuleDefaultPipeline(OL);
-
-  // Verify what we produced. This tool's entire job is rewriting IR; letting
-  // malformed output reach the backend turns a pass bug into a mystery
-  // crash in the assembler.
-  MPM.addPass(VerifierPass());
-
-  MPM.run(*M, MAM);
-
-  // Write output
-  std::error_code EC;
-  sys::fs::OpenFlags OutFlags = sys::fs::OF_None;
-  if (OutputTextual)
-    OutFlags |= sys::fs::OF_Text;
-
-  ToolOutputFile Out(OutputFilename, EC, OutFlags);
-  if (EC) {
-    WithColor::error() << EC.message() << '\n';
-    return 1;
-  }
-
-  if (OutputTextual) {
-    Out.os() << *M;
-  } else {
-    WriteBitcodeToFile(*M, Out.os());
-  }
-
-  Out.keep();
-  return 0;
+  runPipeline(PB, *M, MAM);
+  return writeOutput(*M) ? 0 : 1;
 }

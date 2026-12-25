@@ -1,4 +1,4 @@
-/*===-- runtime/state_integrity.c - Client-side state invariant checks ----===
+/*===-- runtime/game/state_integrity.c - Client-side state invariant checks -===
  *
  * State integrity check — verify that game-critical values satisfy
  *        compile-time-defined invariants at runtime.

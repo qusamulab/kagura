@@ -1,4 +1,4 @@
-/*===-- runtime/anti_dump.c - Anti-dump / anti-memory-scan ---------------===
+/*===-- runtime/anti_debug/anti_dump.c - Anti-dump / anti-memory-scan ----===
  *
  * Anti-dump and anti-memory-scan countermeasures.
  *

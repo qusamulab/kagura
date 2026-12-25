@@ -1,4 +1,4 @@
-/*===-- runtime/proc_inspection.c - /proc filesystem hardening ------------===
+/*===-- runtime/android/proc_inspection.c - /proc filesystem hardening ----===
  *
  * Harden /proc/self/{maps,status,mounts,fd} inspection.
  *

@@ -1,4 +1,4 @@
-/*===-- runtime/aes.c - AES-128 CTR decrypt runtime helper ----------------===
+/*===-- runtime/core/aes.c - AES-128 CTR decrypt runtime helper -----------===
  *
  * Implements kagura_aes128_ctr_decrypt(), called by the decryption stubs
  * injected by the StringEncryptionAES LLVM pass.

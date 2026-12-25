@@ -1,4 +1,4 @@
-/*===-- runtime/ios_platform.c - iOS platform-specific protections --------===
+/*===-- runtime/ios/ios_platform.c - iOS platform-specific protections ----===
  *
  * iOS simulator exclusion (TARGET_OS_SIMULATOR).
  * Entitlements verification (csops-based).

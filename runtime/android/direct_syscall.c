@@ -1,4 +1,4 @@
-/*===-- runtime/direct_syscall.c - Direct syscall invocation for hook bypass
+/*===-- runtime/android/direct_syscall.c - Direct syscall invocation for hook bypass
  *
  * Issue security-sensitive syscalls directly (bypassing libc/libdl
  *         hooks) to ensure that hook-based countermeasures cannot suppress

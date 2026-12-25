@@ -1,4 +1,4 @@
-/*===-- runtime/game_values.c - Game value protection helpers -------------===
+/*===-- runtime/game/game_values.c - Game value protection helpers --------===
  *
  * Speed/movement value protection.
  *   Protect speed, velocity, and position values from memory manipulation
