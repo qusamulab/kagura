@@ -1,4 +1,4 @@
-/*===-- runtime/macho_integrity.c - Mach-O structure tampering detection --===
+/*===-- runtime/ios/macho_integrity.c - Mach-O structure tampering detection -===
  *
  * Detects runtime Mach-O header / load-command tampering on iOS and
  * macOS.  The following indicators are checked:

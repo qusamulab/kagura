@@ -1,4 +1,4 @@
-/*===-- runtime/zero_buf.c - Volatile memory zeroing helper ---------------===
+/*===-- runtime/core/zero_buf.c - Volatile memory zeroing helper ----------===
  *
  * Provides kagura_zero_buf(), called by decryption stubs injected by
  * the StringEncryptionAES LLVM pass to clear the decrypted plaintext buffer

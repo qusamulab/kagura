@@ -473,6 +473,19 @@ void kagura_nonce_consume(const char *nonce, size_t len);
 int  kagura_integrity_report_build(const char *nonce,
                                    char *out_buf, size_t buf_len);
 
+/* engine_common.c: the mechanism behind il2cpp_protection.c and
+ * ue4_protection.c.  Every name list is NULL-terminated. */
+
+/* 1 if any of `symbols` that resolves was redirected: to a different image
+ * than the others, to an image named in `hook_images`, or by an inline hook. */
+int  kagura_engine_symbols_redirected(const char *const *symbols,
+                                      const char *const *hook_images);
+/* 1 if a known injection framework or one of `tools` is loaded. */
+int  kagura_engine_tools_loaded(const char *const *tools);
+/* XOR-encode `count` pointers in place.  Self-inverse for equal arguments. */
+void kagura_engine_xor_table(void *table, size_t count, uint64_t key,
+                             uint64_t index_mul);
+
 /* il2cpp_protection.c */
 int  kagura_il2cpp_check_metadata_integrity(void);
 int  kagura_il2cpp_check_symbol_redirect(void);

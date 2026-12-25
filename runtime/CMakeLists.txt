@@ -79,6 +79,7 @@ if(NOT WIN32)
     anti_debug/symbol_interposition.c
     anti_debug/anti_dump.c
 
+    game/engine_common.c
     game/il2cpp_protection.c
     game/ue4_protection.c
   )

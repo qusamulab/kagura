@@ -1,4 +1,4 @@
-/*===-- runtime/android_root_advanced.c - Magisk/Zygisk/Xposed detection --===
+/*===-- runtime/android/android_root_advanced.c - Magisk/Zygisk/Xposed detection -===
  *
  * Magisk and Zygisk detection.
  * Xposed / LSPosed detection.

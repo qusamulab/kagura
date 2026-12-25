@@ -1,4 +1,4 @@
-/*===-- runtime/play_integrity.c - Play Integrity API integration ---------===
+/*===-- runtime/android/play_integrity.c - Play Integrity API integration ---===
  *
  * Android Play Integrity API integration.
  *

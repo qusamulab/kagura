@@ -1,4 +1,4 @@
-/*===-- runtime/apk_integrity.c - Android APK signature verification ------===
+/*===-- runtime/android/apk_integrity.c - Android APK signature verification -===
  *
  * Verifies that the APK has a valid Android v2/v3 signature block at
  * runtime on Android devices.  The check detects:

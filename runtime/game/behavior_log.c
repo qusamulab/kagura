@@ -1,4 +1,4 @@
-/*===-- runtime/behavior_log.c - Suspicious behavior logging --------------===
+/*===-- runtime/game/behavior_log.c - Suspicious behavior logging ---------===
  *
  * Collect and report suspicious cheat-indicative behaviors.
  *

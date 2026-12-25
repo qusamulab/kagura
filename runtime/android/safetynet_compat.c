@@ -1,4 +1,4 @@
-/*===-- runtime/safetynet_compat.c - SafetyNet backward compatibility -----===
+/*===-- runtime/android/safetynet_compat.c - SafetyNet backward compatibility -===
  *
  * SafetyNet backward compatibility shim.
  *

@@ -1,4 +1,4 @@
-/*===-- runtime/ios_jailbreak_advanced.c - Advanced iOS jailbreak detection ===
+/*===-- runtime/ios/ios_jailbreak_advanced.c - Advanced iOS jailbreak detection ===
  *
  * Jailbreak filesystem artifact detection (expanded path list).
  * Cydia / Substrate / FridaGadget.dylib detection (dyld image scan

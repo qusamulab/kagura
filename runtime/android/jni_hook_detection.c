@@ -1,4 +1,4 @@
-/*===-- runtime/jni_hook_detection.c - JNI table hook detection -----------===
+/*===-- runtime/android/jni_hook_detection.c - JNI table hook detection ---===
  *
  * Detect JNI function table (JavaVM / JNIEnv) hooking.
  *

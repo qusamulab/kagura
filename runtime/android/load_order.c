@@ -1,4 +1,4 @@
-/*===-- runtime/load_order.c - Native library load order control ----------===
+/*===-- runtime/android/load_order.c - Native library load order control --===
  *
  * Control native library load order on Android to ensure that
  *         kagura_runtime.so loads before third-party SDKs or game engines,

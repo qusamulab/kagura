@@ -1,4 +1,4 @@
-/*===-- runtime/symbol_interposition.c - Symbol interposition detection ---===
+/*===-- runtime/anti_debug/symbol_interposition.c - Symbol interposition detection -===
  *
  * Detect LD_PRELOAD / DYLD_INSERT_LIBRARIES symbol interposition.
  *

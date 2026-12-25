@@ -1,4 +1,4 @@
-/*===-- runtime/testflight_detect.c - TestFlight vs App Store detection ---===
+/*===-- runtime/ios/testflight_detect.c - TestFlight vs App Store detection -===
  *
  * Differentiate between TestFlight and production App Store builds.
  *
