@@ -51,10 +51,25 @@ kagura/
 | `IRUtils.cpp` | 生成 IR のマーカー、整数幅、コンストラクタ、例外処理の確認、IR 書き換え |
 | `StringUtils.cpp` | 文字列の選択、参照解析、同期付き復号ガード |
 | `AES128.h` | 暗号化パスで共有する非公開 AES 実装 |
+| `ReportWriter.cpp` | 監査ログとシンボルマップへの直列化された追記 |
+| `AuditedPass.h` | 各パスの実行結果を記録するアダプタ |
 
 CMake が共通処理のソースを自動検出し、unity build でも個別にコンパイルします。
 各ファイルは必要な依存ヘッダを自身で include します。パスの実装は各カテゴリの
 ディレクトリへ、複数のパスで使うヘルパーは `Support/` へ追加します。
+
+1つのカテゴリ内だけで使うヘルパーは、そのカテゴリの非公開ヘッダに置きます。
+大きなパスは、このヘッダを境界として複数の翻訳単位に分割しています。
+
+| 非公開ヘッダ | 共有元 |
+|:-------------|:-------|
+| `VM/VMInternal.h` | バイトコード変換、トランポリン、VM パス |
+| `AntiAnalysis/PointerAuthInternal.h` | ポインタ認証の対象選択と、ソフトウェア (XOR) / ハードウェア (arm64e) バックエンド |
+| `Data/StringPassSupport.h` | XOR / AES / ワイド文字列暗号化の配置先の選択、XOR 鍵、遅延復号フラグ |
+| `Infrastructure/PolicySchema.h` | ポリシーのキー定義、厳格な検証 (`PolicyValidator.cpp`)、`ConfigLoader.cpp` |
+
+unity build はカテゴリごとに1つの翻訳単位へまとめるため、ファイルローカルな
+名前はカテゴリ内で重複しないようにします。
 
 ## プラグインエントリポイント
 

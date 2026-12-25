@@ -51,10 +51,25 @@ live under `lib/Transforms/Support/`, grouped by responsibility:
 | `IRUtils.cpp` | Generated IR markers, integer widths, constructors, EH checks and IR rewriting |
 | `StringUtils.cpp` | String selection, use analysis and synchronized decryption guards |
 | `AES128.h` | Private AES implementation shared by encryption passes |
+| `ReportWriter.cpp` | Serialized appends to audit and symbol-map files |
+| `AuditedPass.h` | Adapters that record each pass's observed result |
 
 CMake discovers support sources automatically and compiles them individually,
 including in unity builds. Each file includes its own dependencies. Pass
 implementations belong in the category directories; shared helpers belong here.
+
+A helper used within one category stays in that category as a private header.
+Larger passes are split into translation units behind such a header:
+
+| Private header | Shared by |
+|:---------------|:----------|
+| `VM/VMInternal.h` | Bytecode lowering, trampoline and the VM pass |
+| `AntiAnalysis/PointerAuthInternal.h` | Pointer-auth target selection and its software (XOR) and hardware (arm64e) backends |
+| `Data/StringPassSupport.h` | XOR, AES and wide-string encryption: storage placement, XOR key and lazy flag |
+| `Infrastructure/PolicySchema.h` | Policy key schema, strict validation (`PolicyValidator.cpp`) and `ConfigLoader.cpp` |
+
+Unity builds merge each category into one translation unit, so file-local names
+must be unique within a category.
 
 ## Plugin entry point
 
