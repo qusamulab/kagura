@@ -44,7 +44,7 @@ PROFILE_ROW = re.compile(
 
 
 def json_key_for(cli: str) -> str:
-    """"kagura-str-aes" -> "str_aes". Mirrors jsonKeyFor() in ConfigLoader.cpp."""
+    """"kagura-str-aes" -> "str_aes". Mirrors jsonKeyFor() in PolicySchema.cpp."""
     return cli[len("kagura-"):].replace("-", "_")
 
 

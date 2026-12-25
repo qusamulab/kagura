@@ -51,43 +51,53 @@ static bool canFlatten(Function &F) {
   return true;
 }
 
-/// Rewrite one work block's terminator for the flattened dispatch: instead of
-/// branching directly, store the successor's case value into SwitchVar and jump
-/// to LoopEnd (which loops back to the dispatcher). Return/unreachable
-/// terminators, and anything that is not a BranchInst, are left untouched.
-static void rewireFlattenedTerminator(
-    BasicBlock *BB, const std::map<BasicBlock *, uint32_t> &CaseMap,
-    Value *SwitchVar, BasicBlock *LoopEnd, Type *Int32Ty) {
-  Instruction *Term = BB->getTerminator();
-  IRBuilder<> TB(Term);
+/// Dispatcher case value of each flattened block.
+using CaseValues = std::map<BasicBlock *, uint32_t>;
 
-  if (isa<ReturnInst>(Term))
-    return; // returns exit the function directly
-
-  auto *Br = dyn_cast<BranchInst>(Term);
-  if (!Br)
-    return; // other terminators (e.g. unreachable) left unchanged
-
-  auto caseValue = [&](BasicBlock *Succ) -> uint32_t {
-    auto It = CaseMap.find(Succ);
-    return It != CaseMap.end() ? It->second : 0;
-  };
-
-  if (Br->isUnconditional()) {
-    uint32_t NextVal = caseValue(Br->getSuccessor(0));
-    TB.CreateStore(ConstantInt::get(Int32Ty, NextVal), SwitchVar);
-  } else {
-    // Conditional: use a select to pick the next case value.
-    uint32_t TV = caseValue(Br->getSuccessor(0));
-    uint32_t FV = caseValue(Br->getSuccessor(1));
-    auto *Sel = TB.CreateSelect(Br->getCondition(),
-                                ConstantInt::get(Int32Ty, TV),
-                                ConstantInt::get(Int32Ty, FV),
-                                "kagura.sel");
-    TB.CreateStore(Sel, SwitchVar);
+/// Assign every work block a case value.
+///
+/// Distinct, and never 0 — 0 is the "no case value" sentinel used by
+/// nextState() and lands on the dispatcher's unreachable default. Duplicates
+/// were previously possible: two blocks drawing the same 32-bit value produced
+/// two addCase() calls with the same constant, which is a verifier error, and
+/// when it slipped past, one of the two blocks became permanently dead. At
+/// ~1e-5 collision probability for a 100-block function it is rare enough to
+/// never show up in testing and certain enough to show up in the field.
+static CaseValues assignCaseValues(ArrayRef<BasicBlock *> WorkBlocks,
+                                   PRNG &RNG) {
+  CaseValues Cases;
+  SmallSet<uint32_t, 32> Used;
+  for (auto *BB : WorkBlocks) {
+    uint32_t Val;
+    do { Val = RNG.next32(); } while (Val == 0 || !Used.insert(Val).second);
+    Cases[BB] = Val;
   }
+  return Cases;
+}
+
+/// The dispatcher state that continues where Br would have branched. A
+/// conditional branch selects between its two successors' case values, so both
+/// paths are faithfully represented.
+static Value *nextState(IRBuilder<> &B, const BranchInst *Br,
+                        const CaseValues &Cases, const Twine &SelectName) {
+  auto caseValue = [&](unsigned Succ) {
+    auto It = Cases.find(Br->getSuccessor(Succ));
+    return B.getInt32(It != Cases.end() ? It->second : 0);
+  };
+  if (Br->isUnconditional())
+    return caseValue(0);
+  return B.CreateSelect(Br->getCondition(), caseValue(0), caseValue(1),
+                        SelectName);
+}
+
+/// Replace Br with "store the next dispatcher state, jump to Dest".
+static void rewireBranch(BranchInst *Br, const CaseValues &Cases,
+                         Value *SwitchVar, BasicBlock *Dest,
+                         const Twine &SelectName) {
+  IRBuilder<> B(Br);
+  B.CreateStore(nextState(B, Br, Cases, SelectName), SwitchVar);
+  B.CreateBr(Dest);
   Br->eraseFromParent();
-  IRBuilder<>(BB).CreateBr(LoopEnd);
 }
 
 static bool flattenFunction(Function &F, PRNG &RNG) {
@@ -112,84 +122,30 @@ static bool flattenFunction(Function &F, PRNG &RNG) {
     return false;
 
   // Step 3: Assign case values.
-  //
-  // Distinct, and never 0 — 0 is the "no case value" sentinel used below and
-  // lands on the dispatcher's unreachable default. Duplicates were previously
-  // possible: two blocks drawing the same 32-bit value produced two
-  // addCase() calls with the same constant, which is a verifier error, and
-  // when it slipped past, one of the two blocks became permanently dead.
-  // At ~1e-5 collision probability for a 100-block function it is rare enough
-  // to never show up in testing and certain enough to show up in the field.
-  std::map<BasicBlock *, uint32_t> CaseMap;
-  SmallSet<uint32_t, 32> Used;
-  for (auto *BB : WorkBlocks) {
-    uint32_t Val;
-    do { Val = RNG.next32(); } while (Val == 0 || !Used.insert(Val).second);
-    CaseMap[BB] = Val;
-  }
+  const CaseValues Cases = assignCaseValues(WorkBlocks, RNG);
 
   // Step 4: Insert alloca for the switch variable AT THE TOP of OrigEntry
   // (must be in entry block for alloca to be valid)
   IRBuilder<> AllocaBuilder(&*OrigEntry->getFirstInsertionPt());
   auto *SwitchVar = AllocaBuilder.CreateAlloca(Int32Ty, nullptr, "kagura.sw");
 
-  // Step 5: Find the entry block's first successor to set initial switchVar
-  // The entry block ends with an unconditional branch after demotePhis
-  Instruction *EntryTerm = OrigEntry->getTerminator();
-  BasicBlock *EntrySucc = nullptr;
-  if (auto *Br = dyn_cast<BranchInst>(EntryTerm))
-    EntrySucc = Br->getSuccessor(0);
-
-  // Step 6: Split entry block just before the terminator to create a
-  // "pre-loop" block that sets the initial switch value and jumps to the loop
-  BasicBlock *PreLoop =
-      BasicBlock::Create(Ctx, "kagura.preloop", &F);
-
-  // Build the loop header and loop-end blocks
-  BasicBlock *LoopHeader =
-      BasicBlock::Create(Ctx, "kagura.loop", &F);
-  BasicBlock *LoopEnd =
-      BasicBlock::Create(Ctx, "kagura.loopend", &F);
-  BasicBlock *DefaultBB =
-      BasicBlock::Create(Ctx, "kagura.default", &F);
+  // Step 5: Build the dispatcher:
+  //   entry -> PreLoop -> LoopHeader (switch) -> work block -> LoopEnd -> ...
+  auto *PreLoop    = BasicBlock::Create(Ctx, "kagura.preloop", &F);
+  auto *LoopHeader = BasicBlock::Create(Ctx, "kagura.loop", &F);
+  auto *LoopEnd    = BasicBlock::Create(Ctx, "kagura.loopend", &F);
+  auto *DefaultBB  = BasicBlock::Create(Ctx, "kagura.default", &F);
   IRBuilder<>(DefaultBB).CreateUnreachable();
 
-  // Replace OrigEntry's terminator with: store initVal; br PreLoop
-  // For conditional branches, use a select to pick the correct initial
-  // switch value so both paths are faithfully represented.
-  {
-    IRBuilder<> B(EntryTerm);
-    Value *InitVal = nullptr;
-    if (auto *CondBr = dyn_cast<BranchInst>(EntryTerm);
-        CondBr && CondBr->isConditional()) {
-      BasicBlock *TrueBB  = CondBr->getSuccessor(0);
-      BasicBlock *FalseBB = CondBr->getSuccessor(1);
-      uint32_t TV = CaseMap.count(TrueBB)  ? CaseMap[TrueBB]  : 0;
-      uint32_t FV = CaseMap.count(FalseBB) ? CaseMap[FalseBB] : 0;
-      InitVal = B.CreateSelect(CondBr->getCondition(),
-                               ConstantInt::get(Int32Ty, TV),
-                               ConstantInt::get(Int32Ty, FV),
-                               "kagura.init");
-    } else {
-      uint32_t IV = (EntrySucc && CaseMap.count(EntrySucc))
-                        ? CaseMap[EntrySucc]
-                        : 0;
-      InitVal = ConstantInt::get(Int32Ty, IV);
-    }
-    B.CreateStore(InitVal, SwitchVar);
-    B.CreateBr(PreLoop);
-    EntryTerm->eraseFromParent();
-  }
-
-  // PreLoop -> LoopHeader
+  // canFlatten() guaranteed the entry block ends in a BranchInst.
+  rewireBranch(cast<BranchInst>(OrigEntry->getTerminator()), Cases, SwitchVar,
+               PreLoop, "kagura.init");
   IRBuilder<>(PreLoop).CreateBr(LoopHeader);
 
-  // LoopHeader: load switchVar -> switch
   IRBuilder<> LB(LoopHeader);
   auto *SW     = LB.CreateLoad(Int32Ty, SwitchVar, "kagura.sw.val");
   auto *Switch = LB.CreateSwitch(SW, DefaultBB, WorkBlocks.size());
 
-  // LoopEnd -> LoopHeader
   IRBuilder<>(LoopEnd).CreateBr(LoopHeader);
 
   // Mark the dispatcher so the passes that run after this one can recognise
@@ -202,10 +158,13 @@ static bool flattenFunction(Function &F, PRNG &RNG) {
   markGenerated(*DefaultBB);
   markGenerated(*SwitchVar);
 
-  // Step 7: Wire each work block into the switch
+  // Step 6: Wire each work block into the switch. Only BranchInst terminators
+  // go through the dispatcher; the others (ret, unreachable, switch) stay as
+  // they are.
   for (auto *BB : WorkBlocks) {
-    Switch->addCase(ConstantInt::get(Int32Ty, CaseMap[BB]), BB);
-    rewireFlattenedTerminator(BB, CaseMap, SwitchVar, LoopEnd, Int32Ty);
+    Switch->addCase(ConstantInt::get(Int32Ty, Cases.at(BB)), BB);
+    if (auto *Br = dyn_cast<BranchInst>(BB->getTerminator()))
+      rewireBranch(Br, Cases, SwitchVar, LoopEnd, "kagura.sel");
   }
 
   return true;

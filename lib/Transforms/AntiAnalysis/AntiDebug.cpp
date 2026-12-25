@@ -32,129 +32,106 @@ using namespace llvm;
 
 namespace kagura {
 
-// Build void kagura_anti_debug_init() — a module constructor
+/// Declare kagura_on_tamper_detected(), the weak hook applications override,
+/// and give it an abort() default when nothing has defined it yet.
+///
+/// Looked up rather than created outright. Function::Create with a name the
+/// module already has does not fail, it *renames*: with -kagura-bbcheck also
+/// enabled — which the STRONG profile does — BasicBlockChecksum declares this
+/// symbol first, and the definition here landed as
+/// @kagura_on_tamper_detected.1. That left the real name an undefined
+/// declaration and the default implementation a dead copy nobody calls, so
+/// the pass silently stopped providing the abort() default it advertises.
+static Function *getOrDefineTamperHook(Module &M) {
+  LLVMContext &Ctx = M.getContext();
+  auto *VoidFTy = FunctionType::get(Type::getVoidTy(Ctx), false);
+  auto *AbortFn = getOrDeclare(M, "abort", VoidFTy);
+  auto *HookFn = getOrDeclare(M, "kagura_on_tamper_detected", VoidFTy);
+  HookFn->addFnAttr(Attribute::NoUnwind);
+  // A body already present belongs to another kagura pass or to the user, and
+  // either outranks this default.
+  if (HookFn->isDeclaration()) {
+    HookFn->setLinkage(Function::WeakAnyLinkage);
+    IRBuilder<> B(BasicBlock::Create(Ctx, "entry", HookFn));
+    B.CreateCall(AbortFn);
+    B.CreateUnreachable();
+  }
+  return HookFn;
+}
+
+/// Append `ptrace(PT_DENY_ATTACH, 0, null, 0)` at B's insertion point.
+/// ptrace is also available on Android for self-detection.
+static void emitPtraceDenyAttach(Module &M, IRBuilder<> &B) {
+  auto *Int32Ty = B.getInt32Ty();
+  auto *PtrTy = PointerType::getUnqual(M.getContext());
+  // int ptrace(int request, pid_t pid, caddr_t addr, int data)
+  auto *PtraceFTy =
+      FunctionType::get(Int32Ty, {Int32Ty, Int32Ty, PtrTy, Int32Ty}, false);
+  auto *PtraceFn = getOrDeclare(M, "ptrace", PtraceFTy);
+  B.CreateCall(PtraceFTy, PtraceFn,
+               {B.getInt32(31 /*PT_DENY_ATTACH*/), B.getInt32(0),
+                ConstantPointerNull::get(PtrTy), B.getInt32(0)});
+}
+
+/// Extend the check chain ending in Prev with `if (CheckName()) HookFn();`.
+/// Returns the still unterminated block that continues the chain.
+static BasicBlock *appendCheck(BasicBlock *Prev, StringRef CheckName,
+                               StringRef BlockName, Function *HookFn) {
+  Function *F = Prev->getParent();
+  LLVMContext &Ctx = F->getContext();
+  auto *CheckFTy = FunctionType::get(Type::getInt32Ty(Ctx), false);
+  auto *CheckFn = getOrDeclare(*F->getParent(), CheckName, CheckFTy);
+  auto *CheckBlock = BasicBlock::Create(Ctx, BlockName, F);
+  auto *DetectBlock = BasicBlock::Create(Ctx, BlockName + ".det", F);
+  auto *OkBlock = BasicBlock::Create(Ctx, BlockName + ".ok", F);
+
+  IRBuilder<>(Prev).CreateBr(CheckBlock);
+
+  IRBuilder<> CB(CheckBlock);
+  auto *Result = CB.CreateCall(CheckFTy, CheckFn, {}, CheckName + ".r");
+  CB.CreateCondBr(CB.CreateICmpNE(Result, CB.getInt32(0)), DetectBlock,
+                  OkBlock);
+
+  IRBuilder<> DB(DetectBlock);
+  DB.CreateCall(HookFn->getFunctionType(), HookFn);
+  DB.CreateBr(OkBlock); // An application override may return after reporting.
+
+  return OkBlock;
+}
+
+/// Build void kagura_anti_debug_init() — a module constructor
 static Function *buildAntiDebugConstructor(Module &M, bool AntiFramework,
                                             bool AntiPtrace) {
   LLVMContext &Ctx = M.getContext();
-  IRBuilder<> B(Ctx);
-
-  auto *VoidTy  = Type::getVoidTy(Ctx);
-  auto *Int32Ty = Type::getInt32Ty(Ctx);
-  auto *Int8Ty  = Type::getInt8Ty(Ctx);
-  auto *PtrTy   = PointerType::getUnqual(Ctx);
-
-  auto *FTy = FunctionType::get(VoidTy, false);
-  auto *F   = Function::Create(FTy, Function::InternalLinkage,
-                               "kagura_anti_debug_init", M);
+  auto *F = createCtorFunction(M, "kagura_anti_debug_init");
   F->addFnAttr(Attribute::NoUnwind);
+  auto *End = BasicBlock::Create(Ctx, "end", F);
 
-  auto *Entry = BasicBlock::Create(Ctx, "entry", F);
-  auto *End   = BasicBlock::Create(Ctx, "end", F);
-  B.SetInsertPoint(Entry);
-  // Entry block will be terminated after building the check chain.
+  Function *HookFn = getOrDefineTamperHook(M);
 
-  // ---- Declare external functions ----
-
-  // abort()
-  auto *AbortFTy = FunctionType::get(VoidTy, false);
-  auto *AbortFn  = getOrDeclare(M, "abort", AbortFTy);
-
-  // kagura_on_tamper_detected() — weak user hook.
-  //
-  // Looked up rather than created outright. Function::Create with a name the
-  // module already has does not fail, it *renames*: with -kagura-bbcheck also
-  // enabled — which the STRONG profile does — BasicBlockChecksum declares this
-  // symbol first, and the definition below landed as
-  // @kagura_on_tamper_detected.1. That left the real name an undefined
-  // declaration and the default implementation a dead copy nobody calls, so
-  // the pass silently stopped providing the abort() default it advertises.
-  auto *HookFn = getOrDeclare(M, "kagura_on_tamper_detected", FTy);
-  HookFn->addFnAttr(Attribute::NoUnwind);
-  // Default implementation: just call abort. Only when nothing has defined it
-  // yet — a body already present belongs to another kagura pass or to the
-  // user, and either outranks this default.
-  if (HookFn->isDeclaration()) {
-    HookFn->setLinkage(Function::WeakAnyLinkage);
-    auto *HookEntry = BasicBlock::Create(Ctx, "entry", HookFn);
-    IRBuilder<> HB(HookEntry);
-    HB.CreateCall(AbortFn);
-    HB.CreateUnreachable();
-  }
-
+  IRBuilder<> B(&F->getEntryBlock());
   if (AntiPtrace && !isWindowsTarget(M)) {
-    // --- iOS: PT_DENY_ATTACH via sysctl ---
-    // int sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp,
-    //            void *newp, size_t newlen)
-    // name = {CTL_KERN=1, KERN_PROC=14, KERN_PROC_PID=1, getpid()}
-    // We use getpid() + sysctl to request PT_DENY_ATTACH (31).
-    //
-    // For simplicity we use ptrace(PT_DENY_ATTACH=31, 0, 0, 0) on iOS:
-    // ptrace is also available on Android for self-detection.
-
-    // int ptrace(int request, pid_t pid, caddr_t addr, int data)
-    auto *PtraceFTy = FunctionType::get(
-        Int32Ty, {Int32Ty, Int32Ty, PtrTy, Int32Ty}, false);
-    auto *PtraceFn = getOrDeclare(M, "ptrace", PtraceFTy);
-
-    auto *PtBlock = BasicBlock::Create(Ctx, "ptrace_check", F, End);
-    B.CreateBr(PtBlock);
-    B.SetInsertPoint(PtBlock);
-
-    // ptrace(31 /*PT_DENY_ATTACH*/, 0, null, 0)
-    auto *PT31 = ConstantInt::get(Int32Ty, 31);
-    auto *Zero = ConstantInt::get(Int32Ty, 0);
-    auto *Null = ConstantPointerNull::get(PtrTy);
-    B.CreateCall(PtraceFTy, PtraceFn, {PT31, Zero, Null, Zero});
-    B.CreateBr(End);
-    B.SetInsertPoint(End);
-  } else {
-    B.CreateBr(End);
-    B.SetInsertPoint(End);
+    auto *PtraceBlock = BasicBlock::Create(Ctx, "ptrace_check", F, End);
+    B.CreateBr(PtraceBlock);
+    B.SetInsertPoint(PtraceBlock);
+    emitPtraceDenyAttach(M, B);
   }
+  B.CreateBr(End);
 
-  // Helper: append a check-and-branch block after `Prev`, returns the "ok" BB.
-  // check_fn()  -> i32; if non-zero call HookFn, else continue.
-  auto appendIntCheck = [&](BasicBlock *Prev, StringRef CheckName,
-                             StringRef BlockName) -> BasicBlock * {
-    auto *CheckFTy    = FunctionType::get(Int32Ty, false);
-    auto *CheckFn     = getOrDeclare(M, CheckName, CheckFTy);
-    auto *CheckBlock  = BasicBlock::Create(Ctx, BlockName, F);
-    auto *DetectBlock = BasicBlock::Create(Ctx, (BlockName + ".det").str(), F);
-    auto *OkBlock     = BasicBlock::Create(Ctx, (BlockName + ".ok").str(), F);
-
-    // Wire previous block -> check block
-    Instruction *PrevTerm = Prev->getTerminator();
-    if (PrevTerm) PrevTerm->eraseFromParent();
-    IRBuilder<>(Prev).CreateBr(CheckBlock);
-
-    IRBuilder<> CB(CheckBlock);
-    auto *Result  = CB.CreateCall(CheckFTy, CheckFn, {}, CheckName + ".r");
-    auto *IsNonZero = CB.CreateICmpNE(Result, ConstantInt::get(Int32Ty, 0));
-    CB.CreateCondBr(IsNonZero, DetectBlock, OkBlock);
-
-    IRBuilder<> DB(DetectBlock);
-    DB.CreateCall(FTy, HookFn);
-    DB.CreateBr(OkBlock); // An application override may return after reporting.
-
-    return OkBlock;
-  };
-
+  BasicBlock *Cur = End;
   if (AntiFramework) {
-    // Check chain: TracerPid -> hooks -> breakpoints -> emulator
-    BasicBlock *Cur = End;
-    Cur = appendIntCheck(Cur, "kagura_check_tracer_pid", "check_tracer");
-    Cur = appendIntCheck(Cur, "kagura_check_inline_hooks", "check_hooks");
-    Cur = appendIntCheck(Cur, "kagura_check_got_hooks",    "check_got");
-    Cur = appendIntCheck(Cur, "kagura_check_sw_breakpoints", "check_sw_bp");
-    Cur = appendIntCheck(Cur, "kagura_check_hw_breakpoints", "check_hw_bp");
-    Cur = appendIntCheck(Cur, "kagura_check_emulator",    "check_emu");
-
-    IRBuilder<>(Cur).CreateRetVoid();
-    return F;
+    static constexpr struct { const char *Check, *Block; } Checks[] = {
+        {"kagura_check_tracer_pid",     "check_tracer"},
+        {"kagura_check_inline_hooks",   "check_hooks"},
+        {"kagura_check_got_hooks",      "check_got"},
+        {"kagura_check_sw_breakpoints", "check_sw_bp"},
+        {"kagura_check_hw_breakpoints", "check_hw_bp"},
+        {"kagura_check_emulator",       "check_emu"},
+    };
+    for (const auto &C : Checks)
+      Cur = appendCheck(Cur, C.Check, C.Block, HookFn);
   }
-
-  // No AntiFramework path: just return
-  IRBuilder<>(End).CreateRetVoid();
+  IRBuilder<>(Cur).CreateRetVoid();
   return F;
 }
 

@@ -26,6 +26,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "StringPassSupport.h"
 #include "kagura/Options.h"
 #include "kagura/Passes/Data.h"
 #include "kagura/Utils.h"
@@ -58,7 +59,6 @@ static Function *buildDecryptStub(Module &M, GlobalVariable *Encrypted,
 
   auto *VoidTy  = Type::getVoidTy(Ctx);
   auto *Int8Ty  = Type::getInt8Ty(Ctx);
-  auto *Int32Ty = Type::getInt32Ty(Ctx);
   auto *Int64Ty = Type::getInt64Ty(Ctx);
 
   // void kagura_decrypt_<suffix>()
@@ -70,22 +70,14 @@ static Function *buildDecryptStub(Module &M, GlobalVariable *Encrypted,
   F->addFnAttr(Attribute::NoInline);
   F->addFnAttr(Attribute::NoUnwind);
 
-  // Build key constant
-  std::vector<Constant *> KeyBytes;
-  for (uint8_t B : Key)
-    KeyBytes.push_back(ConstantInt::get(Int8Ty, B));
-  auto *KeyArrTy = ArrayType::get(Int8Ty, Key.size());
-  auto *KeyConst = ConstantArray::get(KeyArrTy, KeyBytes);
-  auto *KeyGV    = new GlobalVariable(M, KeyArrTy, true,
-                                       GlobalValue::PrivateLinkage, KeyConst,
-                                       "kagura_key_" + Suffix);
+  auto *KeyGV =
+      createPrivateByteGlobal(M, Key, ("kagura_key_" + Suffix).str());
+  auto *KeyArrTy = KeyGV->getValueType();
 
-  // Entry block
-  auto *Entry = BasicBlock::Create(Ctx, "entry", F);
-  // Loop block
-  auto *Loop  = BasicBlock::Create(Ctx, "loop", F);
-  // Exit block
-  auto *Exit  = BasicBlock::Create(Ctx, "exit", F);
+  auto *Entry    = BasicBlock::Create(Ctx, "entry", F);
+  auto *Loop     = BasicBlock::Create(Ctx, "loop", F);
+  auto *Exit     = BasicBlock::Create(Ctx, "exit", F);
+  auto *LoopBody = BasicBlock::Create(Ctx, "body", F);
 
   // Get the encrypted buffer length
   auto *EncTy   = cast<ArrayType>(Encrypted->getValueType());
@@ -102,12 +94,7 @@ static Function *buildDecryptStub(Module &M, GlobalVariable *Encrypted,
   B.SetInsertPoint(Loop);
   auto *Idx      = B.CreateLoad(Int64Ty, IdxAlloc, "i");
   auto *InBounds = B.CreateICmpULT(Idx, ConstantInt::get(Int64Ty, Len));
-  // Temporary: will be fixed after creating LoopBody
-  auto *HeaderBr = B.CreateCondBr(InBounds, Exit, Exit); // placeholders
-
-  // body block
-  auto *LoopBody = BasicBlock::Create(Ctx, "body", F);
-  HeaderBr->setSuccessor(0, LoopBody);
+  B.CreateCondBr(InBounds, LoopBody, Exit);
 
   B.SetInsertPoint(LoopBody);
   // key index = idx % KLen  (use i64 throughout, GEP accepts i64)
@@ -192,6 +179,56 @@ static std::vector<GlobalVariable *> collectEncryptionTargets(Module &M) {
   return Result;
 }
 
+// ---- Per-string rewrite ----------------------------------------------------
+
+/// Encrypt GV and redirect its uses to decrypted storage. Returns false, with
+/// the module untouched, when GV cannot be protected.
+static bool encryptStringGlobal(Module &M, GlobalVariable *GV, PRNG &RNG) {
+  if (!stringUsersAllowProtection(*GV, "str"))
+    return false;
+  const StringPlacement Placement = selectStringPlacement(GV);
+  if (Placement == StringPlacement::Unsupported)
+    return false;
+  auto *CDA = dyn_cast<ConstantDataArray>(GV->getInitializer());
+  if (!CDA)
+    return false;
+
+  const XorStringKey Key(RNG);
+  std::string Suffix = std::to_string(RNG.next32());
+  // Only a scoped buffer is decrypted out of place; otherwise the stub
+  // decrypts the bytes where they lie.
+  const bool Scoped = Placement == StringPlacement::Scoped;
+  auto *EncGV =
+      createPrivateByteGlobal(M, Key.encrypt(CDA->getRawDataValues()),
+                              "kagura_enc_" + Suffix, /*IsConstant=*/Scoped);
+  EncGV->setAlignment(GV->getAlign());
+
+  if (Scoped) {
+    auto *Stub =
+        buildDecryptStub(M, EncGV, Key.bytes(), Suffix, /*Scoped=*/true);
+    emitScopedStringUses(GV, Stub);
+    GV->removeDeadConstantUsers();
+    GV->eraseFromParent();
+    return true;
+  }
+
+  if (Placement == StringPlacement::Startup) {
+    // Preserve static aggregate pointers and PHI operands by redirecting all
+    // uses to stable writable storage, decrypted before application ctors.
+    auto *Stub = buildDecryptStub(M, EncGV, Key.bytes(), Suffix);
+    appendKaguraCtor(M, Stub, CtorPriority::RuntimeString);
+  } else {
+    // 4.2.4: Per-string decrypted flag.
+    auto *FlagGV = createLazyFlag(M, "kagura_flag_" + Suffix);
+    auto *Stub = buildDecryptStub(M, EncGV, Key.bytes(), Suffix);
+    emitStringGuards(GV, FlagGV, Stub, "lazy");
+  }
+  // Replacing the base preserves every ConstantExpr GEP/cast and offset.
+  GV->replaceAllUsesWith(EncGV);
+  GV->eraseFromParent();
+  return true;
+}
+
 // ---- Pass entry point ------------------------------------------------------
 
 PreservedAnalyses StringEncryptionPass::run(Module &M,
@@ -200,92 +237,10 @@ PreservedAnalyses StringEncryptionPass::run(Module &M,
   if (Strings.empty())
     return PreservedAnalyses::all();
 
-  LLVMContext &Ctx = M.getContext();
   auto RNG = getModulePRNG(M, "StringEncryption");
-  bool Changed     = false;
-
-  auto *Int8Ty = Type::getInt8Ty(Ctx);
-
-  for (auto *GV : Strings) {
-    if (!stringUsersAllowProtection(*GV, "str"))
-      continue;
-    if (!(opt::StringScoped && hasOnlyScopedStringUses(GV)) &&
-        !opt::StringAggressive && !hasOnlyGuardableUses(GV))
-      continue;
-
-    auto *CDA = dyn_cast<ConstantDataArray>(GV->getInitializer());
-    if (!CDA)
-      continue;
-    StringRef Raw = CDA->getRawDataValues();
-    uint64_t Len  = Raw.size();
-
-    // Generate random XOR key (8 bytes, cyclic)
-    constexpr size_t KeyLen = 8;
-    uint8_t Key[KeyLen];
-    uint64_t RandKey = RNG.next();
-    for (size_t I = 0; I < KeyLen; ++I)
-      Key[I] = static_cast<uint8_t>((RandKey >> (I * 8)) & 0xFF);
-
-    // Encrypt the string bytes
-    std::vector<uint8_t> Encrypted(Len);
-    for (uint64_t I = 0; I < Len; ++I)
-      Encrypted[I] = static_cast<uint8_t>(Raw[I]) ^ Key[I % KeyLen];
-
-    // Build encrypted global (mutable, private)
-    auto *ArrTy    = ArrayType::get(Int8Ty, Len);
-    std::vector<Constant *> EncBytes;
-    EncBytes.reserve(Len);
-    for (uint8_t B : Encrypted)
-      EncBytes.push_back(ConstantInt::get(Int8Ty, B));
-    auto *EncConst = ConstantArray::get(ArrTy, EncBytes);
-
-    std::string Suffix = std::to_string(RNG.next32());
-    auto *EncGV = new GlobalVariable(M, ArrTy, /*isConstant=*/false,
-                                     GlobalValue::PrivateLinkage, EncConst,
-                                     "kagura_enc_" + Suffix);
-    EncGV->setAlignment(GV->getAlign());
-
-    if (opt::StringScoped && hasOnlyScopedStringUses(GV)) {
-      EncGV->setConstant(true);
-      auto *Stub = buildDecryptStub(M, EncGV, ArrayRef<uint8_t>(Key, KeyLen),
-                                    Suffix, /*Scoped=*/true);
-      emitScopedStringUses(GV, Stub);
-      GV->removeDeadConstantUsers();
-      GV->eraseFromParent();
-      Changed = true;
-      continue;
-    }
-
-    // Preserve static aggregate pointers and PHI operands by redirecting all
-    // uses to stable writable storage, decrypted before application ctors.
-    if (opt::StringAggressive) {
-      auto *Stub = buildDecryptStub(M, EncGV, ArrayRef<uint8_t>(Key, KeyLen),
-                                    Suffix);
-      appendKaguraCtor(M, Stub, CtorPriority::RuntimeString);
-      GV->replaceAllUsesWith(EncGV);
-      GV->eraseFromParent();
-      Changed = true;
-      continue;
-    }
-
-    // 4.2.4: Per-string decrypted flag (i8, init=0).
-    auto *FlagGV = new GlobalVariable(M, Int8Ty, /*isConstant=*/false,
-                                      GlobalValue::PrivateLinkage,
-                                      ConstantInt::get(Int8Ty, 0),
-                                      "kagura_flag_" + Suffix);
-    FlagGV->setAlignment(Align(1));
-
-    // Build decryption stub
-    ArrayRef<uint8_t> KeyRef(Key, KeyLen);
-    auto *Stub = buildDecryptStub(M, EncGV, KeyRef, Suffix);
-
-    emitStringGuards(GV, FlagGV, Stub, "lazy");
-    // Replacing the base preserves every ConstantExpr GEP/cast and offset.
-    GV->replaceAllUsesWith(EncGV);
-    GV->eraseFromParent();
-
-    Changed = true;
-  }
+  bool Changed = false;
+  for (auto *GV : Strings)
+    Changed |= encryptStringGlobal(M, GV, RNG);
 
   return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }

@@ -53,7 +53,7 @@
 //       Numeric tuning parameter. One row generates all three places the
 //       parameter has to appear: the cl::opt definition (Options.cpp), its
 //       extern declaration (Options.h) and the reader for the "tuning" object
-//       of a JSON policy file (ConfigLoader.cpp).
+//       of a JSON policy file (ConfigLoader.cpp, PolicySchema.cpp).
 //
 //       The JSON key is derived from CliName exactly as pass keys are —
 //       "kagura-bcf-prob" -> "bcf_prob" — so the policy schema cannot drift

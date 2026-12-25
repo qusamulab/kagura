@@ -67,6 +67,8 @@
 #include "kagura/Passes/Data.h"
 #include "kagura/Utils.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
@@ -75,6 +77,7 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -129,31 +132,35 @@ static Function *buildSplitInit(Module &M,
   return Guard;
 }
 
-static bool processGlobal(Module &M, GlobalVariable *GV, PRNG &RNG,
-                          uint32_t StringIdx) {
-  if (!GV->isConstant()) return false;
-  if (!GV->hasInitializer()) return false;
-  if (!stringUsersAllowProtection(*GV, "string-split")) return false;
+/// Return GV's literal if it is eligible for splitting, or nullptr.
+static ConstantDataArray *getSplittableLiteral(GlobalVariable *GV) {
+  if (!GV->isConstant() || !GV->hasInitializer() ||
+      !stringUsersAllowProtection(*GV, "string-split"))
+    return nullptr;
   auto *Init = dyn_cast<ConstantDataArray>(GV->getInitializer());
-  if (!Init) return false;
-  if (!Init->isString()) return false;
-
-  StringRef Str = Init->getAsString();
-  if (Str.size() < kMinSplitLen) return false;
+  if (!Init || !Init->isString() || Init->getAsString().size() < kMinSplitLen)
+    return nullptr;
 
   // Skip kagura's own scaffolding
-  if (GV->getName().starts_with("kagura_")) return false;
-  if (GV->getName().contains(".frag.")) return false;
+  if (GV->getName().starts_with("kagura_") || GV->getName().contains(".frag."))
+    return nullptr;
 
   if (!GV->hasLocalLinkage() || GV->hasSection() || GV->isThreadLocal() ||
       GV->getAddressSpace() != 0 || GV->isExternallyInitialized())
-    return false;
+    return nullptr;
+  return Init;
+}
 
-  // Validate every use before replacing the storage. Partial rewrites change
-  // pointer identity and can leave uninitialized recombined pointers in PHIs.
+/// Collect the instructions that need an init call in front of them. Returns
+/// false if GV has a use that cannot be guarded.
+///
+/// Every use is validated before the storage is replaced: partial rewrites
+/// change pointer identity and can leave uninitialized recombined pointers in
+/// PHIs.
+static bool collectInitPoints(GlobalVariable *GV,
+                              SmallVectorImpl<Instruction *> &InitPoints) {
   SmallVector<User *, 16> Worklist(GV->users());
   SmallPtrSet<User *, 16> Seen;
-  SmallVector<Instruction *, 16> Insertions;
   SmallPtrSet<PHINode *, 8> Phis;
   while (!Worklist.empty()) {
     User *U = Worklist.pop_back_val();
@@ -166,60 +173,56 @@ static bool processGlobal(Module &M, GlobalVariable *GV, PRNG &RNG,
     auto *I = dyn_cast<Instruction>(U);
     if (!I || hasExceptionHandling(*I->getFunction()))
       return false;
-    if (auto *Phi = dyn_cast<PHINode>(I)) {
+    if (auto *Phi = dyn_cast<PHINode>(I))
       Phis.insert(Phi);
-    } else {
-      Insertions.push_back(I);
-    }
+    else
+      InitPoints.push_back(I);
   }
   for (PHINode *Phi : Phis)
     for (unsigned N = 0; N < Phi->getNumIncomingValues(); ++N)
       if (Phi->getIncomingValue(N) == GV ||
           Seen.contains(dyn_cast<User>(Phi->getIncomingValue(N))))
-        Insertions.push_back(Phi->getIncomingBlock(N)->getTerminator());
-  if (Insertions.empty())
+        InitPoints.push_back(Phi->getIncomingBlock(N)->getTerminator());
+  return !InitPoints.empty();
+}
+
+static bool processGlobal(Module &M, GlobalVariable *GV, PRNG &RNG,
+                          uint32_t StringIdx) {
+  ConstantDataArray *Init = getSplittableLiteral(GV);
+  if (!Init)
     return false;
+  SmallVector<Instruction *, 16> InitPoints;
+  if (!collectInitPoints(GV, InitPoints))
+    return false;
+  StringRef Str = Init->getAsString();
 
   // Build random fragment lengths summing to Str.size()
   std::vector<uint32_t> Lengths;
   std::vector<uint32_t> Offsets;
-  uint32_t Remaining = (uint32_t)Str.size();
-  uint32_t Off = 0;
-  while (Remaining > 0) {
-    uint32_t Hi = Remaining < kMaxFragLen ? Remaining : kMaxFragLen;
-    uint32_t Len = (uint32_t)RNG.nextRange(kMinFragLen, Hi + 1);
-    if (Len > Remaining) Len = Remaining;
-    Lengths.push_back(Len);
+  uint32_t Size = static_cast<uint32_t>(Str.size());
+  for (uint32_t Off = 0; Off < Size; Off += Lengths.back()) {
+    uint32_t MaxLen = std::min(Size - Off, kMaxFragLen);
     Offsets.push_back(Off);
-    Off       += Len;
-    Remaining -= Len;
+    Lengths.push_back(
+        static_cast<uint32_t>(RNG.nextRange(kMinFragLen, MaxLen + 1)));
   }
 
-  LLVMContext &Ctx = M.getContext();
-  auto *Int8Ty = Type::getInt8Ty(Ctx);
-
+  auto *Int8Ty = Type::getInt8Ty(M.getContext());
   std::string Suffix = std::to_string(StringIdx);
 
   // Build fragment globals
   std::vector<GlobalVariable *> Fragments;
   Fragments.reserve(Lengths.size());
-  for (size_t i = 0; i < Lengths.size(); ++i) {
-    StringRef Frag = Str.substr(Offsets[i], Lengths[i]);
-    auto *FragTy   = ArrayType::get(Int8Ty, Lengths[i]);
-    std::vector<Constant *> Bytes;
-    Bytes.reserve(Lengths[i]);
-    for (char C : Frag)
-      Bytes.push_back(ConstantInt::get(Int8Ty, (uint8_t)C));
-    auto *FragConst = ConstantArray::get(FragTy, Bytes);
-    auto *FragGV    = new GlobalVariable(
-        M, FragTy, true, GlobalValue::PrivateLinkage, FragConst,
-        ("kagura_str_frag_" + Suffix + "_" + std::to_string(i)));
+  for (size_t I = 0; I < Lengths.size(); ++I) {
+    auto *FragGV = createPrivateByteGlobal(
+        M, arrayRefFromStringRef(Str.substr(Offsets[I], Lengths[I])),
+        "kagura_str_frag_" + Suffix + "_" + std::to_string(I));
     FragGV->setAlignment(Align(1));
     Fragments.push_back(FragGV);
   }
 
   // Build recombined zero-init global with the original element type
-  auto *RecombinedTy = ArrayType::get(Int8Ty, Str.size());
+  auto *RecombinedTy = ArrayType::get(Int8Ty, Size);
   auto *Recombined = new GlobalVariable(
       M, RecombinedTy, false, GlobalValue::PrivateLinkage,
       ConstantAggregateZero::get(RecombinedTy),
@@ -236,7 +239,7 @@ static bool processGlobal(Module &M, GlobalVariable *GV, PRNG &RNG,
       buildSplitInit(M, Fragments, Offsets, Lengths, Recombined, Flag, Suffix);
 
   SmallPtrSet<Instruction *, 16> Guarded;
-  for (Instruction *I : Insertions)
+  for (Instruction *I : InitPoints)
     if (Guarded.insert(I).second) {
       invalidateMemoryEffects(*I->getFunction());
       IRBuilder<>(I).CreateCall(InitFn);

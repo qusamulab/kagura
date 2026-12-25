@@ -29,6 +29,8 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
+#include <utility>
+
 using namespace llvm;
 
 namespace kagura {
@@ -137,13 +139,6 @@ static bool insertOpaqueInvariant(Loop *L, Function *F) {
 
 // ---- Transformation 3: loop counter splitting ------------------------------
 
-/// If L has a single integer induction variable `i` driven by a PHI node of
-/// the form `phi [init, preheader], [i+step, latch]`, replace it with two
-/// 32-bit halves and recombine via `i = i_low | (i_high << 32)`.
-///
-/// After splitting all uses of the original phi are replaced with the combined
-/// 64-bit value, making the induction variable appear as two separate counters
-/// to simple pattern-matching analyses.
 /// Scan L's header for a simple integer induction variable PHI of the form
 /// `phi [ C, Preheader ], [ phi + Step, Latch ]`. On a match, returns the PHI
 /// and writes its Add step instruction into StepInst; returns nullptr if no
@@ -182,7 +177,24 @@ static PHINode *findInductionPhi(Loop *L, BinaryOperator *&StepInst) {
   return nullptr;
 }
 
-static bool splitLoopCounter(Loop *L, IRBuilder<> &EntryB) {
+/// Split a 64-bit value into its low and high i32 halves.
+static std::pair<Value *, Value *> splitHalves(IRBuilder<> &B, Value *V,
+                                               const Twine &LowName,
+                                               const Twine &HighName) {
+  auto *I32 = B.getInt32Ty();
+  Value *Low = B.CreateTrunc(V, I32, LowName);
+  Value *High = B.CreateTrunc(B.CreateLShr(V, B.getInt64(32)), I32, HighName);
+  return {Low, High};
+}
+
+/// If L has a single integer induction variable `i` driven by a PHI node of
+/// the form `phi [init, preheader], [i+step, latch]`, replace it with two
+/// 32-bit halves and recombine via `i = i_low | (i_high << 32)`.
+///
+/// After splitting all uses of the original phi are replaced with the combined
+/// 64-bit value, making the induction variable appear as two separate counters
+/// to simple pattern-matching analyses.
+static bool splitLoopCounter(Loop *L) {
   BasicBlock *Header  = L->getHeader();
   BasicBlock *Latch   = L->getLoopLatch();
   BasicBlock *Preheader = L->getLoopPreheader();
@@ -232,10 +244,8 @@ static bool splitLoopCounter(Loop *L, IRBuilder<> &EntryB) {
                       ? Init
                       : PreB.CreateZExt(Init, I64, "lt.init64");
 
-  // Split init into low/high halves.
-  Value *InitLow  = PreB.CreateTrunc(Init64, I32, "lt.init_low");
-  Value *InitHigh = PreB.CreateTrunc(
-      PreB.CreateLShr(Init64, ConstantInt::get(I64, 32)), I32, "lt.init_high");
+  auto [InitLow, InitHigh] =
+      splitHalves(PreB, Init64, "lt.init_low", "lt.init_high");
 
   // Insert PHI nodes for i_low and i_high at the very top of the header.
   //
@@ -275,10 +285,8 @@ static bool splitLoopCounter(Loop *L, IRBuilder<> &EntryB) {
 
   // Split the updated combined value back into halves for the latch back-edge.
   IRBuilder<> LatchSplitB(Latch->getTerminator());
-  Value *NextLow  = LatchSplitB.CreateTrunc(NextCombined, I32, "lt.next_low");
-  Value *NextHigh = LatchSplitB.CreateTrunc(
-      LatchSplitB.CreateLShr(NextCombined, ConstantInt::get(I64, 32)),
-      I32, "lt.next_high");
+  auto [NextLow, NextHigh] =
+      splitHalves(LatchSplitB, NextCombined, "lt.next_low", "lt.next_high");
 
   PhiLow->addIncoming(NextLow,   Latch);
   PhiHigh->addIncoming(NextHigh, Latch);
@@ -318,7 +326,7 @@ static bool obfuscateLoop(Loop *L, Function &F,
   if (DoInvariant)
     Changed |= insertOpaqueInvariant(L, &F);
   if (DoSplit)
-    Changed |= splitLoopCounter(L, EntryB);
+    Changed |= splitLoopCounter(L);
 
   // Recurse into sub-loops.
   for (Loop *Sub : L->getSubLoops())
