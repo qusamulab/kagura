@@ -187,6 +187,11 @@ int kagura_bb_check(uint32_t block_id, uint32_t expected);
 /* core/telemetry.c — emitted by Telemetry.cpp; weak no-op by default. */
 void kagura_telemetry_event(uint32_t event_id);
 
+/* core/user_guard.c — emitted by CustomGuard.cpp as the default guard symbol;
+ * weak no-op by default. An application overrides it, or names a different
+ * guard with -kagura-guard-symbol. */
+void kagura_user_guard(const char *fn_name);
+
 /* core/device_key.c and windows/device_key.c.
  * Returns 1 on success, 0 if no stable device identity was available. */
 int  kagura_device_key(uint8_t out[16]);

@@ -56,6 +56,7 @@ argument array. The installed `.venv/bin/kagura-mcp` executable can replace uv.
 | `generate_config` | Profile, pass/tuning overrides, symbol lists and optional aggressive/scoped strings → policy proposal and notes |
 | `validate_config` | Exactly one `config` object or workspace `path` → errors with JSON paths |
 | `inspect_audit` | JSONL `path` → totals, paginated functions or pass results, and malformed-line errors |
+| `check_coverage` | Policy `config` and `audit` paths → whether each `require` rule's functions were changed by the named passes, with the gaps |
 | `compare_binaries` | Baseline/obfuscated paths → size/section/symbol/string count deltas and bounded symbol samples |
 
 Example workflow: ask your client to generate a BALANCED policy restricted to

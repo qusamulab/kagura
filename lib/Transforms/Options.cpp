@@ -68,6 +68,24 @@ cl::opt<bool> StringScoped(
              "after noncapturing, readonly, nonthrowing consumers"),
     cl::init(false));
 
+// ---- Custom guard injection (kagura-custom-guard) ----
+
+cl::opt<std::string> GuardSymbol(
+    "kagura-guard-symbol",
+    cl::desc("[Kagura] Guard function the custom-guard pass calls "
+             "(default: kagura_user_guard)"),
+    cl::init(""));
+
+cl::opt<std::string> GuardInject(
+    "kagura-guard-inject",
+    cl::desc("[Kagura] Custom-guard placement: entry (default), return or both"),
+    cl::init("entry"));
+
+cl::opt<std::string> GuardMatch(
+    "kagura-guard-match",
+    cl::desc("[Kagura] Comma-separated glob list narrowing custom-guard targets"),
+    cl::init(""));
+
 // ---- Build-system / DX flags ----
 
 cl::opt<bool> AutoSelect(

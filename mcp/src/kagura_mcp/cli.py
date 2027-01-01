@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .audit import AuditQuery
 from .build_report import build_report
+from .coverage import check_coverage
 from .inspection import Workspace, doctor
 from .policy import config_diff, generate_config, load_config, policy_schema, validate_config
 from .reports import symbol_pairs
@@ -67,6 +68,21 @@ def cmd_config_check(args):
     result = check_file(args.config)
     print(json.dumps(result, indent=2))
     return 0 if result["valid"] else 1
+
+
+def cmd_audit_check(args):
+    """Enforce a policy's `require` rules against an audit log. Exit 1 on gaps."""
+    policy = load_config(Path(args.config).read_text(encoding="utf-8"))
+    validation = validate_config(policy)
+    if not validation["valid"]:
+        print(json.dumps({"ok": False, "errors": validation["errors"]}, indent=2))
+        return 1
+    rules = policy.get("require", []) if isinstance(policy, dict) else []
+    if not rules:
+        raise ValueError('Policy has no "require" rules to check.')
+    report = check_coverage(rules, Path(args.log or "kagura_audit.json").resolve())
+    print(json.dumps(report, indent=2))
+    return 0 if report["ok"] else 1
 
 # ── Sub-command: audit-view ───────────────────────────────────────────────────
 
@@ -191,6 +207,11 @@ def dispatch(argv, driver_dir):
     cc = sub.add_parser("config-check", help="Validate a policy without LLVM or compilation")
     cc.add_argument("config", help="Policy JSON file")
 
+    ach = sub.add_parser("audit-check",
+                         help="Fail if an audit log does not satisfy the policy's require rules")
+    ach.add_argument("config", help="Policy JSON file containing a \"require\" array")
+    ach.add_argument("--log", help="Audit log path (default: kagura_audit.json)")
+
     # audit-view
     av = sub.add_parser("audit-view", help="View kagura audit log")
     av.add_argument("--log",    help="Audit log path (default: kagura_audit.json)")
@@ -239,6 +260,8 @@ def dispatch(argv, driver_dir):
         return build_report(args)
     if args.command == "config-check":
         return cmd_config_check(args)
+    if args.command == "audit-check":
+        return cmd_audit_check(args)
     if args.command == "config-gen":
         cmd_config_gen(args)
     elif args.command == "audit-view":

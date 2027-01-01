@@ -211,6 +211,65 @@ Without `aggressive`, the conservative string selection still applies. AES
 requires `kagura_runtime`. Scoped buffers add decryption work on every use and
 do not wipe registers, copies made by consumers, or external I/O buffers.
 
+## Attach your own protection
+
+`-kagura-custom-guard` injects a call to a guard function you write into the
+functions Kagura selects, so you can add checks Kagura does not ship. Enable it
+like any pass and configure it with the `guard` object:
+
+```json
+{
+  "profile": "STRONG",
+  "passes": { "custom_guard": true },
+  "guard": {
+    "symbol": "my_app_guard",
+    "inject": "entry",
+    "match":  ["payment::*", "license_*"]
+  }
+}
+```
+
+`symbol` defaults to `kagura_user_guard`, a weak runtime no-op you override;
+`inject` is `entry` (default), `return` or `both`; `match` is an optional
+`*`-suffix glob list (a single string or an array) narrowing the targets within
+the normal selection. The CLI equivalents are `-kagura-guard-symbol`,
+`-kagura-guard-inject` and `-kagura-guard-match`. The `guard` object only tunes
+the pass — it does nothing unless `custom_guard` is enabled — and a custom
+`symbol` you never define is an unresolved symbol at link time. See
+[Anti-Analysis Passes](passes/anti-analysis.md#custom-guard).
+
+## Require coverage in CI
+
+An enabled pass can still skip a function (it was denied, annotated out, or the
+IR was ineligible), and nothing in the build fails when it does. The optional
+`require` block turns "these functions must actually be protected" into a
+checkable gate. It is **not** read by the compiler; `kagura-cli.py audit-check`
+enforces it against an audit log after the build.
+
+```json
+{
+  "profile": "STRONG",
+  "passes": { "custom_guard": true, "str_aes": true },
+  "require": [
+    { "match": "payment::*", "passes": ["custom_guard", "str_aes"] },
+    { "match": "license_*",  "passes": ["custom_guard"] }
+  ]
+}
+```
+
+```bash
+clang ... -mllvm -kagura-config=kagura.json -mllvm -kagura-audit ...
+python3 scripts/cli/kagura-cli.py audit-check kagura.json --log kagura_audit.json
+```
+
+`audit-check` exits non-zero and prints the gaps if any required pass did not
+observably change a matching function. A pattern that matched *no* audited
+function is also a gap — an empty match usually means a stale pattern or a
+translation unit built without the plugin, exactly the silent downgrade the
+gate exists to catch. Coverage is evidence the pass ran, not a measure of
+protection strength. The same report is available from the `check_coverage` MCP
+tool. Each `match` is a function-name glob; each pass key is a `passes` key.
+
 ## Worked example — bank / FinTech release
 
 Strong profile with per-build AES key rotation so a key extracted from one
@@ -252,6 +311,8 @@ See [Anti-Analysis Passes](passes/anti-analysis.md).
 | `passes` | object | Per-pass enables. Keys are `-kagura-` flag names without the prefix. `"dwarf"` additionally takes `"keep"` / `"strip"` / `"obfuscate"`. |
 | `tuning` | object | The five numeric parameters: `seed`, `bcf_prob`, `bcf_iter`, `sub_iter`, `dci_prob`. |
 | `string` | object | `"aggressive": true` broadens collection; `"scoped": true` limits eligible XOR/AES plaintext lifetime. Both default to `false`. |
+| `guard` | object | Tunes `-kagura-custom-guard`: `"symbol"`, `"inject"` (`entry`/`return`/`both`) and `"match"` (pattern string or array). Inert unless `"passes": { "custom_guard": true }`. |
+| `require` | array | CI coverage gate, enforced by `kagura-cli.py audit-check`, not the compiler. Each `{ "match", "passes" }` rule lists functions that must have been changed by the named passes. |
 | `allowlist` | array of string | Same as `-kagura-allow`: when non-empty, only matching symbols are obfuscated. |
 | `denylist` | array of string | Same as `-kagura-deny`: matching symbols are left alone. |
 | `protect` | array of string | Same as `-kagura-protect`: force-protect matching symbols. Checked first, so it wins over `denylist`, `allowlist`, `kagura_hotpath` and per-function `kagura_no*` annotations alike. |

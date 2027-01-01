@@ -55,6 +55,23 @@ extern llvm::cl::opt<bool> StringAggressive;
 /// Use per-call plaintext buffers for proven noncapturing, readonly consumers.
 extern llvm::cl::opt<bool> StringScoped;
 
+// ---- Custom guard injection (kagura-custom-guard) ----
+//
+// These configure the CustomGuardPass but are not per-pass enables, so they
+// have no PassRegistry.def row and are defined by hand like DWARFMode. The
+// "guard" policy object writes them.
+
+/// Name of the application-supplied guard function to call
+/// (default: kagura_user_guard, a weak runtime no-op).
+extern llvm::cl::opt<std::string> GuardSymbol;
+
+/// Where to inject the guard call: "entry" (default), "return" or "both".
+extern llvm::cl::opt<std::string> GuardInject;
+
+/// Optional comma-separated glob list narrowing which selected functions get
+/// the guard. Empty means every function that passes shouldObfuscate().
+extern llvm::cl::opt<std::string> GuardMatch;
+
 // ---- Build-system / DX flags ----
 
 /// Auto-select obfuscation passes per function based on risk score.

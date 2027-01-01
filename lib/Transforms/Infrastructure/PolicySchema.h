@@ -55,6 +55,9 @@ std::vector<std::string> validTuningKeys();
 /// Canonical keys the "string" object accepts.
 std::vector<std::string> validStringKeys();
 
+/// Canonical keys the "guard" object accepts.
+std::vector<std::string> validGuardKeys();
+
 /// One "passes", "tuning" or "string" object of a policy file, indexed by canonical key.
 ///
 /// Two problems are solved here at once:

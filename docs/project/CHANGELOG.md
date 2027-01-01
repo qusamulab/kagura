@@ -9,6 +9,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `-kagura-custom-guard` injects a call to an application-supplied guard
+  function — `void guard(const char *fn_name)` — at the entry and/or every
+  return of selected functions, a configurable extension point for attaching
+  your own protection. The default symbol `kagura_user_guard` is a weak runtime
+  no-op; `-kagura-guard-symbol`, `-kagura-guard-inject` (`entry`/`return`/`both`)
+  and `-kagura-guard-match`, or the policy `guard` object, configure it.
+- A policy `require` block plus `kagura-cli.py audit-check` (and the
+  `check_coverage` MCP tool) fail a build when an enabled pass did not
+  observably change the functions a rule names, including when a rule's pattern
+  matched no audited function. The gate runs against the audit log after the
+  build; the compiler ignores the key.
 - The installed driver and Python CLI now share `init`, `schema`, `config-diff`,
   `doctor` and `build-report`. Build reports combine JUnit results with elapsed
   time and binary size, with optional JSONL history and a Linux CI artifact.

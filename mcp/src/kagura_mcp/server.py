@@ -78,6 +78,17 @@ def create_server(workspace: Path, llvm_bin: Path | None = None,
                            results=results, status=status)
 
     @server.tool(annotations=readonly, structured_output=True)
+    def check_coverage(config: str, audit: str = "kagura_audit.json") -> dict[str, Any]:
+        """Check an audit log against a policy's require rules; ok=false lists the gaps.
+
+        config and audit are workspace files. Each require rule names a function-name
+        glob and the passes that must have changed matching functions. A pattern that
+        matched no audited function is a gap. Evidence comes only from functions the
+        audit recorded; it is not a measure of protection strength.
+        """
+        return scope.coverage(config, audit)
+
+    @server.tool(annotations=readonly, structured_output=True)
     def compare_binaries(baseline: str, obfuscated: str, min_string_length: int = 4,
                          sample_limit: int = 50) -> dict[str, Any]:
         """Compare file/section sizes, nm symbol counts and printable string counts.

@@ -291,7 +291,7 @@ class MCPStdioTests(unittest.IsolatedAsyncioTestCase):
                     listed = await session.list_tools()
                     self.assertEqual({tool.name for tool in listed.tools}, {
                         "doctor", "list_passes", "generate_config", "validate_config",
-                        "inspect_audit", "compare_binaries",
+                        "inspect_audit", "check_coverage", "compare_binaries",
                     })
                     generation = next(t for t in listed.tools if t.name == "generate_config")
                     self.assertIn("scoped_strings", generation.inputSchema["properties"])
@@ -316,6 +316,18 @@ class MCPStdioTests(unittest.IsolatedAsyncioTestCase):
                     scoped = await session.call_tool("generate_config", {"profile": "CUSTOM",
                         "passes": {"str_aes": True}, "scoped_strings": True})
                     self.assertTrue(scoped.structuredContent["config"]["string"]["scoped"])
+                    (Path(temp) / "gate.json").write_text(json.dumps({
+                        "require": [{"match": "pay*", "passes": ["str"]}]}))
+                    (Path(temp) / "covered.jsonl").write_text(json.dumps({
+                        "module": "payment.c", "functions": [],
+                        "pass_results": [{"name": "pay", "pass": "kagura-str",
+                                          "scope": "function", "status": "changed"}]}) + "\n")
+                    covered = await session.call_tool("check_coverage",
+                        {"config": "gate.json", "audit": "covered.jsonl"})
+                    self.assertTrue(covered.structuredContent["ok"], covered.structuredContent)
+                    gap = await session.call_tool("check_coverage",
+                        {"config": "gate.json", "audit": "audit.json"})
+                    self.assertFalse(gap.structuredContent["ok"])
                     invalid = await session.call_tool("validate_config", {"config": {"passes": {"typo": True}}})
                     self.assertFalse(invalid.structuredContent["valid"])
                     rejected = await session.call_tool("validate_config", {})

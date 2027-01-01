@@ -64,6 +64,33 @@ class ProjectCLI(unittest.TestCase):
             (self.cwd / "b").write_text(bad)
             self.cli("config-diff", "a", "b", status=1)
 
+    def test_audit_check_enforces_require_rules(self):
+        (self.cwd / "gate.json").write_text(json.dumps(
+            {"passes": {"custom_guard": True},
+             "require": [{"match": "pay_*", "passes": ["custom_guard"]}]}))
+
+        def audit(status):
+            return json.dumps({"module": "pay.c", "functions": [],
+                "pass_results": [{"name": "pay_charge", "pass": "kagura-custom-guard",
+                                  "scope": "function", "status": status}]}) + "\n"
+
+        (self.cwd / "ok.jsonl").write_text(audit("changed"))
+        report = json.loads(self.cli("audit-check", "gate.json", "--log", "ok.jsonl", entry="scripts/cli/kagura-cli.py"))
+        self.assertTrue(report["ok"], report)
+
+        (self.cwd / "gap.jsonl").write_text(audit("unchanged"))
+        gap = json.loads(self.cli("audit-check", "gate.json", "--log", "gap.jsonl", status=1, entry="scripts/cli/kagura-cli.py"))
+        self.assertEqual(gap["rules"][0]["gaps"][0]["function"], "pay_charge")
+
+        # A pattern that matched nothing in the audit is a gap, not a silent pass.
+        (self.cwd / "empty.jsonl").write_text(audit("changed").replace("pay_charge", "other"))
+        miss = json.loads(self.cli("audit-check", "gate.json", "--log", "empty.jsonl", status=1, entry="scripts/cli/kagura-cli.py"))
+        self.assertIsNone(miss["rules"][0]["gaps"][0]["function"])
+
+        # An invalid policy fails before any coverage is computed.
+        (self.cwd / "bad.json").write_text('{"require": [{"match": "x", "passes": ["nope"]}]}')
+        self.cli("audit-check", "bad.json", "--log", "ok.jsonl", status=1, entry="scripts/cli/kagura-cli.py")
+
     def test_doctor_reports_policy_errors_even_without_llvm(self):
         (self.cwd / "bad.json").write_text('{"passes":{"unknown":true}}')
         result = json.loads(self.cli("doctor", "--config", "bad.json", status=1))

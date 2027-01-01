@@ -61,6 +61,10 @@ private:
                     &PolicyValidator::checkBoolean);
     else if (Key == "allowlist" || Key == "denylist" || Key == "protect")
       checkSymbolList(Key, Value);
+    else if (Key == "guard")
+      checkGuard(Key, Value);
+    else if (Root && Key == "require")
+      checkRequire(Key, Value);
     else if (Root && Key == "flavors")
       checkFlavors(Key, Value);
     else if (Root && Key == "audit_out")
@@ -179,6 +183,87 @@ private:
     auto V = Value.getAsString();
     if (!V || V->empty())
       error(Key, "expected a nonempty output path");
+  }
+
+  // ---- Custom-guard object -------------------------------------------------
+
+  void checkGuard(StringRef Key, const json::Value &Value) {
+    const json::Object *Obj = Value.getAsObject();
+    if (!Obj) {
+      error(Key, "expected an object");
+      return;
+    }
+    for (const auto &Setting : *Obj) {
+      StringRef K = Setting.first;
+      if (K == "symbol") {
+        auto V = Setting.second.getAsString();
+        if (!V || V->empty())
+          error(K, "expected a nonempty guard function name");
+      } else if (K == "inject") {
+        auto V = Setting.second.getAsString();
+        if (!V || (*V != "entry" && *V != "return" && *V != "both"))
+          error(K, "expected entry, return or both");
+      } else if (K == "match") {
+        checkGuardMatch(K, Setting.second);
+      } else {
+        error(K, "unknown guard setting (expected symbol, inject or match)");
+      }
+    }
+  }
+
+  void checkGuardMatch(StringRef Key, const json::Value &Value) {
+    if (auto S = Value.getAsString()) {
+      if (S->empty() || S->contains(','))
+        error(Key, "expected a nonempty pattern without commas");
+      return;
+    }
+    const json::Array *Patterns = Value.getAsArray();
+    if (!Patterns) {
+      error(Key, "expected a pattern string or an array of patterns");
+      return;
+    }
+    for (const auto &Pattern : *Patterns) {
+      auto V = Pattern.getAsString();
+      if (!V || V->empty() || V->contains(','))
+        error(Key, "expected nonempty patterns without commas");
+    }
+  }
+
+  // ---- Coverage requirements (consumed by `kagura audit-check`, not the
+  // compiler). Validated for shape here so a malformed gate fails strict
+  // checking rather than silently never matching.
+
+  void checkRequire(StringRef Key, const json::Value &Value) {
+    const json::Array *Rules = Value.getAsArray();
+    if (!Rules) {
+      error(Key, "expected an array of { match, passes } rules");
+      return;
+    }
+    for (const auto &Rule : *Rules) {
+      const json::Object *Obj = Rule.getAsObject();
+      if (!Obj) {
+        error(Key, "each require rule must be an object");
+        continue;
+      }
+      auto Match = Obj->getString("match");
+      if (!Match || Match->empty() || Match->contains(','))
+        error(Key, "each require rule needs a nonempty \"match\" pattern "
+                   "without commas");
+      const json::Array *Passes = Obj->getArray("passes");
+      if (!Passes || Passes->empty()) {
+        error(Key, "each require rule needs a nonempty \"passes\" array");
+        continue;
+      }
+      std::vector<std::string> Valid = validPassKeys();
+      for (const auto &P : *Passes) {
+        auto Name = P.getAsString();
+        if (!Name || !is_contained(Valid, canonicalKey(*Name)))
+          error(Key, "require rule lists an unknown pass key");
+      }
+      for (const auto &KV : *Obj)
+        if (KV.first != "match" && KV.first != "passes")
+          error(Key, "unknown key in a require rule (expected match, passes)");
+    }
   }
 };
 

@@ -9,6 +9,7 @@ import subprocess
 
 from .audit import AuditQuery
 from .binary import collect, structured_report
+from .coverage import check_coverage
 from .policy import load_config, validate_config
 
 
@@ -36,6 +37,17 @@ class Workspace:
         except (ValueError, UnicodeError) as exc:
             return {"path": str(source), "valid": False,
                     "errors": [{"path": "$", "message": str(exc)}]}
+
+    def coverage(self, config: str, audit: str = "kagura_audit.json") -> dict:
+        policy = load_config(self.file(config).read_text(encoding="utf-8"))
+        validation = validate_config(policy)
+        if not validation["valid"]:
+            return {"ok": False, "errors": validation["errors"]}
+        rules = policy.get("require", []) if isinstance(policy, dict) else []
+        if not rules:
+            return {"ok": False,
+                    "errors": [{"path": "$.require", "message": "Policy has no require rules."}]}
+        return check_coverage(rules, self.file(audit))
 
     def audit(self, path: str, module: str = "", function: str = "",
               offset: int = 0, limit: int = 100, *, build_id: str | None = None,
