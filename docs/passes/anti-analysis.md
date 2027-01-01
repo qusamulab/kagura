@@ -11,10 +11,59 @@ Source: `lib/Transforms/AntiAnalysis/`
 | `-kagura-honey` | HoneyValue | Injects decoy secret globals and fake security-stub functions |
 | `-kagura-bbcheck` | BasicBlockChecksum | Emits a `kagura_bb_check(block_id, expected)` call site in selected non-entry blocks, branching to the tamper hook on a zero return. **Scaffolding only** — see below |
 | `-kagura-telemetry` | Telemetry | Inserts `kagura_telemetry_event(id)` probes at function entry for cheat detection. `id` is the FNV-1a-32 of the function name; the shipped implementation is a weak no-op you override |
+| `-kagura-custom-guard` | CustomGuard | Injects `void guard(const char *fn_name)` calls into selected functions so you can attach your own protection. Symbol, placement and an extra name filter are configurable; the default `kagura_user_guard` is a weak no-op you override |
 
 Most anti-analysis passes call into `libkagura_runtime.a` at run time — see
 [Runtime Library](../runtime.md) for the symbol matrix and the list of directly
 callable checks.
+
+## `-kagura-custom-guard` — bring your own protection {#custom-guard}
+
+The custom-guard pass is an extension point. It inserts a call to a guard
+function you supply at the entry and/or every return of the functions Kagura
+would protect, and otherwise stays out of the way: what the guard *does* — an
+integrity check, a soft response, telemetry, an `abort()` — is entirely your
+code. It generalises the weak-symbol hooks (`kagura_bb_check`,
+`kagura_telemetry_event`) into a single configurable mechanism.
+
+```c
+// Default symbol; override it by defining a strong symbol of the same name,
+// or name your own with -kagura-guard-symbol.
+void kagura_user_guard(const char *fn_name) {
+    if (!my_integrity_ok(fn_name))
+        kagura_on_tamper_detected();   // reuse Kagura's response hook
+}
+```
+
+Configure it on the command line or in the policy file's `guard` object:
+
+```json
+{
+  "passes": { "custom_guard": true },
+  "guard": {
+    "symbol": "my_app_guard",
+    "inject": "entry",
+    "match":  ["payment::*", "license_*"]
+  }
+}
+```
+
+| Setting | CLI flag | Meaning |
+|:--------|:---------|:--------|
+| `symbol` | `-kagura-guard-symbol` | Guard function to call. Default `kagura_user_guard` (weak no-op). A custom name you do not define is an unresolved symbol at link time. |
+| `inject` | `-kagura-guard-inject` | `entry` (default), `return` (before every return) or `both`. |
+| `match`  | `-kagura-guard-match`  | Optional `*`-suffix glob list narrowing the targets *within* the functions `shouldObfuscate()` already selects. Empty means all of them. |
+
+Selection still honours `-kagura-protect` / `-kagura-deny` / `-kagura-allow`
+and the `kagura_guard` / `kagura_noguard` annotations. The enable is
+`"passes": { "custom_guard": true }` like any other pass; the `guard` object
+only tunes it and does nothing on its own. **Linking successfully is not proof
+the guard runs** — the default implementation does nothing on purpose.
+
+The name string passed to the guard is a per-function private constant with a
+`kagura_` prefix, so later passes and the symbol map leave it alone. Verify the
+guard reached the functions you meant with the [coverage
+gate](../configuration.md#require-coverage-in-ci).
 
 ## `-kagura-bbcheck` detects nothing as shipped
 

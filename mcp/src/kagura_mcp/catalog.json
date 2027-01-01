@@ -150,6 +150,11 @@
       "flag": "-kagura-elt",
       "description": "Encrypted lookup table (switch encoding)",
       "scope": "function"
+    },
+    "custom_guard": {
+      "flag": "-kagura-custom-guard",
+      "description": "Inject an application-supplied guard call",
+      "scope": "function"
     }
   },
   "tuning": {

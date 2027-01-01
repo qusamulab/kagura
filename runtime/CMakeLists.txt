@@ -28,6 +28,7 @@ set(KAGURA_RUNTIME_SOURCES
   core/blob_integrity.c
   core/bb_check.c
   core/telemetry.c
+  core/user_guard.c
   core/random.c
 
   # Same story as blob_integrity.c, one pass over.

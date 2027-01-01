@@ -23,7 +23,9 @@ CLI_ONLY = {
         "symmap_out", "build_id", "audit",
     )
 }
-LAYER_KEYS = {"profile", "passes", "tuning", "string", "allowlist", "denylist", "protect"}
+LAYER_KEYS = {"profile", "passes", "tuning", "string", "guard",
+              "allowlist", "denylist", "protect"}
+GUARD_KEYS = {"symbol", "inject", "match"}
 
 
 def tuning_max(entry: dict) -> int:
@@ -52,11 +54,34 @@ def validate_config(config: object) -> dict:
                 message += f" Did you mean '{match[0]}'?"
         error(path, message)
 
+    def check_require(value, path, known_passes):
+        if not isinstance(value, list):
+            error(path, "Expected an array of { match, passes } rules.")
+            return
+        for index, rule in enumerate(value):
+            where = f"{path}[{index}]"
+            if not isinstance(rule, dict):
+                error(where, "Expected a { match, passes } object.")
+                continue
+            for key in rule:
+                if key not in ("match", "passes"):
+                    error(f"{where}.{key}", "Unknown key; expected match or passes.")
+            match = rule.get("match")
+            if not isinstance(match, str) or not match or "," in match:
+                error(f"{where}.match", "Expected a nonempty pattern without commas.")
+            passes = rule.get("passes")
+            if not isinstance(passes, list) or not passes:
+                error(f"{where}.passes", "Expected a nonempty array of pass keys.")
+            else:
+                for p in passes:
+                    if not isinstance(p, str) or p.replace("-", "_") not in known_passes:
+                        error(f"{where}.passes", f"Unknown pass key '{p}'.")
+
     def layer(obj, path, root=False):
         if not isinstance(obj, dict):
             error(path, "Expected a JSON object.")
             return
-        valid = LAYER_KEYS | ({"flavors", "audit_out", "_generated"} if root else set())
+        valid = LAYER_KEYS | ({"flavors", "audit_out", "_generated", "require"} if root else set())
         for key in obj:
             if key not in valid:
                 unknown(key, f"{path}.{key}", valid)
@@ -95,6 +120,26 @@ def validate_config(config: object) -> dict:
             if key in obj and (not isinstance(obj[key], list) or
                                any(not isinstance(x, str) or not x or "," in x for x in obj[key])):
                 error(f"{path}.{key}", "Expected a list of nonempty symbol patterns without commas.")
+        if "guard" in obj:
+            guard = obj["guard"]
+            location = f"{path}.guard"
+            if not isinstance(guard, dict):
+                error(location, "Expected a JSON object.")
+            else:
+                for key in guard:
+                    if key not in GUARD_KEYS:
+                        unknown(key, f"{location}.{key}", GUARD_KEYS)
+                if "symbol" in guard and (not isinstance(guard["symbol"], str) or not guard["symbol"]):
+                    error(f"{location}.symbol", "Expected a nonempty guard function name.")
+                if "inject" in guard and guard["inject"] not in ("entry", "return", "both"):
+                    error(f"{location}.inject", "Expected entry, return or both.")
+                if "match" in guard:
+                    m = guard["match"]
+                    patterns = [m] if isinstance(m, str) else m
+                    if not isinstance(patterns, list) or any(
+                            not isinstance(x, str) or not x or "," in x for x in patterns):
+                        error(f"{location}.match",
+                              "Expected a pattern string or a list of nonempty patterns without commas.")
         if root:
             if "audit_out" in obj and (not isinstance(obj["audit_out"], str) or not obj["audit_out"]):
                 error(f"{path}.audit_out", "Expected a nonempty output path; also pass -kagura-audit.")
@@ -104,6 +149,8 @@ def validate_config(config: object) -> dict:
                 else:
                     for name, flavor in obj["flavors"].items():
                         layer(flavor, f"{path}.flavors.{name}")
+            if "require" in obj:
+                check_require(obj["require"], f"{path}.require", data["passes"])
 
     layer(config, "$", root=True)
     return {"valid": not errors, "errors": errors}
@@ -191,11 +238,20 @@ def policy_schema() -> dict:
             layer[section]["patternProperties"] = aliases
     for key in ("allowlist", "denylist", "protect"):
         layer[key] = {"type": "array", "items": {"type": "string", "pattern": "^[^,]+$"}}
+    pattern = {"type": "string", "pattern": "^[^,]+$"}
+    layer["guard"] = obj({
+        "symbol": {"type": "string", "minLength": 1},
+        "inject": {"enum": ["entry", "return", "both"]},
+        "match": {"oneOf": [pattern, {"type": "array", "items": pattern}]}})
+    require = {"type": "array", "items": obj({
+        "match": pattern,
+        "passes": {"type": "array", "items": {"enum": sorted(data["passes"])}}})}
     return {"$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": "Kagura policy", "$defs": {"layer": obj(layer)},
             **obj({**{k: {"$ref": f"#/$defs/layer/properties/{k}"} for k in layer},
                    "flavors": {"type": "object", "additionalProperties": {"$ref": "#/$defs/layer"}},
-                   "audit_out": {"type": "string", "minLength": 1}, "_generated": {}})}
+                   "audit_out": {"type": "string", "minLength": 1},
+                   "require": require, "_generated": {}})}
 
 
 def config_diff(before: dict, after: dict) -> list[dict]:

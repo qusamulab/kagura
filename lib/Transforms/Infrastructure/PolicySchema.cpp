@@ -54,6 +54,10 @@ std::vector<std::string> validTuningKeys() {
 
 std::vector<std::string> validStringKeys() { return {"aggressive", "scoped"}; }
 
+std::vector<std::string> validGuardKeys() {
+  return {"symbol", "inject", "match"};
+}
+
 /// Kagura options that exist, but only on the command line: they have no
 /// PassRegistry.def row, so the "passes"/"tuning" reader cannot see them however
 /// they are spelled. Returns the flag to use instead, or nullptr.

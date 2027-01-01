@@ -84,4 +84,16 @@ struct TelemetryPass : public llvm::PassInfoMixin<TelemetryPass> {
   static bool isRequired() { return false; }
 };
 
+/// Injects a call to an application-supplied guard — void guard(const char
+/// *fn_name) — at the entry and/or every return of selected functions. The
+/// default symbol kagura_user_guard is a weak no-op; the symbol, placement and
+/// an extra name-match filter are set via -kagura-guard-* flags or the "guard"
+/// policy object. Generalises the weak-symbol hook pattern into a configurable
+/// extension point so integrators can attach their own protection.
+struct CustomGuardPass : public llvm::PassInfoMixin<CustomGuardPass> {
+  llvm::PreservedAnalyses run(llvm::Function &F,
+                               llvm::FunctionAnalysisManager &FAM);
+  static bool isRequired() { return false; }
+};
+
 } // namespace kagura

@@ -96,6 +96,7 @@ KAGURA_FN_PASS(PE,        "kagura-pe",         "Pointer encryption (address obfu
 KAGURA_FN_PASS(Telemetry, "kagura-telemetry",  "Inject telemetry event probes",                   TelemetryPass())
 KAGURA_FN_PASS(BBCheck,   "kagura-bbcheck",    "Basic block opcode checksum guards",              BasicBlockChecksumPass())
 KAGURA_FN_PASS(ELT,       "kagura-elt",        "Encrypted lookup table (switch encoding)",        EncryptedLookupTablePass())
+KAGURA_FN_PASS(CustomGuard, "kagura-custom-guard", "Inject an application-supplied guard call",    CustomGuardPass())
 
 // ---- Infrastructure passes (parseable by name, hand-injected in Plugin.cpp) ----
 KAGURA_INFRA_PASS("kagura-autoselect",    AutoSelectPass())

@@ -175,6 +175,41 @@ static bool applyStringObject(const json::Object &StringJson) {
   return StringPolicy.reportUnclaimed(validStringKeys());
 }
 
+/// Configure the custom-guard pass. This object only tunes the pass; enabling
+/// it is still `"passes": { "custom_guard": true }` like every other pass, so
+/// the object is inert without that. "match" accepts a single pattern string
+/// or an array of patterns, joined into the comma list the flag expects.
+static bool applyGuardObject(const json::Object &GuardJson) {
+  PolicyObject Guard(GuardJson, "guard");
+  if (auto V = Guard.getString("symbol"))
+    if (!setByUser(opt::GuardSymbol))
+      opt::GuardSymbol = V->str();
+  if (auto V = Guard.getString("inject"))
+    if (!setByUser(opt::GuardInject))
+      opt::GuardInject = V->str();
+  // "match" is read directly so it can be either a string or an array; the
+  // PolicyObject accessors above are scalar-only.
+  if (!setByUser(opt::GuardMatch)) {
+    if (const auto *V = GuardJson.get("match")) {
+      if (auto S = V->getAsString()) {
+        opt::GuardMatch = S->str();
+      } else if (const auto *Arr = V->getAsArray()) {
+        std::string Combined;
+        for (const auto &Elem : *Arr)
+          if (auto P = Elem.getAsString()) {
+            if (!Combined.empty())
+              Combined += ',';
+            Combined += P->str();
+          }
+        opt::GuardMatch = Combined;
+      }
+    }
+  }
+  // Claim "match" regardless of its JSON type so it is not flagged as unknown.
+  (void)Guard.getString("match");
+  return Guard.reportUnclaimed(validGuardKeys());
+}
+
 /// Preserve the existing list semantics: retain an explicit CLI list, then
 /// append this policy layer. A flavor replaces the base list unless the CLI
 /// list was explicitly set; an absent or empty array leaves the flag alone.
@@ -210,6 +245,8 @@ static bool applyPolicySettings(const json::Object &Policy) {
     UnknownKeys |= applyTuningObject(*Tuning);
   if (const auto *Strings = Policy.getObject("string"))
     UnknownKeys |= applyStringObject(*Strings);
+  if (const auto *Guard = Policy.getObject("guard"))
+    UnknownKeys |= applyGuardObject(*Guard);
 
   applyFilterList(Policy, "allowlist", opt::AllowList);
   applyFilterList(Policy, "denylist", opt::DenyList);

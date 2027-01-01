@@ -94,7 +94,7 @@ endif()
 # Package the CLI's standard-library-only modules alongside the driver.
 set(_python_dir "share/kagura/python/kagura_mcp")
 foreach(_file __init__.py audit.py binary.py build_report.py catalog.json cli.py
-              inspection.py policy.py reports.py)
+              coverage.py inspection.py policy.py reports.py)
   set(_source "${PROJECT_SOURCE_DIR}/mcp/src/kagura_mcp/${_file}")
   configure_file("${_source}" "${CMAKE_BINARY_DIR}/${_python_dir}/${_file}" COPYONLY)
   install(FILES "${_source}" DESTINATION "${_python_dir}")
